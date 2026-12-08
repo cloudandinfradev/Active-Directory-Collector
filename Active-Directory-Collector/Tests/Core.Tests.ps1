@@ -150,6 +150,19 @@ Describe 'Export' {
         Test-Path -LiteralPath $folder -PathType Container | Should -BeTrue
     }
 
+    It 'refuses a file path over the Windows path limit with a clear message' {
+        $long = Join-Path -Path $folder -ChildPath (('a' * 40) + '\' + ('b' * 40) + '\' + ('c' * 40) + '\' + ('d' * 40) + '\' + ('e' * 40) + '\' + ('f' * 40) + '.txt')
+        { Write-Utf8TextFile -Context $context -Path $long -Lines @('x') } | Should -Throw -ExpectedMessage '*over the Windows limit of 259*shorter -OutputPath*'
+    }
+
+    It 'reports whether the collection folder leaves enough room for file names' {
+        (Get-OutputPathHeadroom -Folder 'C:\ADC-Output\ActiveDirectoryCollector-contoso1.local-20261208-125210').Sufficient | Should -BeTrue
+        $deep = 'C:\ADCollector\Active-Directory-Collector-claude-project-thread-cyancq\Active-Directory-Collector-claude-project-thread-cyancq\Active-Directory-Collector\Output\ActiveDirectoryCollector-contoso1.local-20261208-125210'
+        $room = Get-OutputPathHeadroom -Folder $deep
+        $room.Sufficient | Should -BeFalse
+        $room.FolderLength | Should -Be $deep.Length
+    }
+
     It 'writes CSV headers when there are no records, with a UTF-8 BOM' {
         $path = Join-Path -Path $folder -ChildPath 'empty.csv'
         $null = Export-CollectorCsv -Context $context -Path $path -Columns @('A', 'B') -Records @()

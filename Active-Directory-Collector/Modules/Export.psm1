@@ -160,6 +160,25 @@ function Initialize-CollectionOutputFolder {
     $folder
 }
 
+# Windows PowerShell 5.1 file APIs fail on paths of 260 characters or more (MAX_PATH).
+$script:MaxPathLength = 259
+
+# Room kept for the longest relative path the collector writes under the collection folder,
+# for example Raw-Evidence\dnscmd\<DC FQDN>-enumzones.txt with a long DC name.
+$script:RelativePathAllowance = 100
+
+function Get-OutputPathHeadroom {
+    <#
+    .SYNOPSIS
+        Returns how many characters the collection folder leaves for file names under the
+        Windows path limit, and whether that is enough (Headroom >= RelativePathAllowance).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)] [string]$Folder)
+    $headroom = $script:MaxPathLength - ($Folder.TrimEnd('\').Length + 1)
+    [pscustomobject]@{ FolderLength = $Folder.TrimEnd('\').Length; Headroom = $headroom; Required = $script:RelativePathAllowance; Sufficient = ($headroom -ge $script:RelativePathAllowance) }
+}
+
 function Write-Utf8TextFile {
     <#
     .SYNOPSIS
@@ -173,6 +192,9 @@ function Write-Utf8TextFile {
         [AllowEmptyCollection()] [AllowNull()] [string[]]$Lines
     )
     $full = Assert-OutputPath -Context $Context -Path $Path
+    if ($full.Length -gt $script:MaxPathLength) {
+        throw ('The file path is ' + $full.Length + ' characters, over the Windows limit of ' + $script:MaxPathLength + '. Run the collector again with a shorter -OutputPath, for example -OutputPath C:\ADC-Output. Path: ' + $full)
+    }
     $parent = Split-Path -Path $full -Parent
     if ($parent) { $null = New-OutputDirectory -Context $Context -Path $parent }
     $text = ''
@@ -472,5 +494,5 @@ function New-EvidenceArchive {
 }
 
 Export-ModuleMember -Function Get-EvidenceFileDefinitions, Get-ExportColumns, Get-FullPathSafe, Assert-OutputPath, New-OutputDirectory,
-Initialize-CollectionOutputFolder, Write-Utf8TextFile, Export-CollectorCsv, Export-CollectorJson, Get-FileSha256, Add-ManifestEntry,
+Initialize-CollectionOutputFolder, Get-OutputPathHeadroom, Write-Utf8TextFile, Export-CollectorCsv, Export-CollectorJson, Get-FileSha256, Add-ManifestEntry,
 Test-SourceMatchesFallback, Get-CollectionSummary, Export-CollectionEvidence, New-EvidenceArchive

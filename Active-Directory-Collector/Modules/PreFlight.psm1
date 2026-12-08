@@ -441,6 +441,14 @@ function Test-OutputLocation {
         return $false
     }
 
+    $room = Get-OutputPathHeadroom -Folder $Context.OutputFolder
+    if ($room.Sufficient) {
+        Add-PreFlightResult -Context $Context -Check 'Output path length' -Result 'PASS' -Detail ('Collection folder path is ' + $room.FolderLength + ' characters') -Source 'Path length'
+    }
+    else {
+        Add-PreFlightResult -Context $Context -Check 'Output path length' -Result 'WARN' -Detail ('Collection folder path is ' + $room.FolderLength + ' characters, so some raw evidence files would pass the Windows 260-character path limit and be skipped. Cancel and run again with a shorter -OutputPath, for example -OutputPath C:\ADC-Output') -Source 'Path length'
+    }
+
     try {
         $qualifier = Split-Path -Path $Context.OutputFolder -Qualifier -ErrorAction Stop
         $disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter ("DeviceID='" + $qualifier + "'") -ErrorAction Stop | Select-Object -First 1
