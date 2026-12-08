@@ -247,7 +247,8 @@ Describe 'nltest and trusts' {
         $parsed[0].PSObject.Properties.Name | Should -Contain 'msDS-SupportedEncryptionTypes'
         $parsed[0].PSObject.Properties.Name | Should -Not -Contain 'PropertyNames'
         @($parsed[0].ServicePrincipalNames) | Should -Be @('a', 'b')
-        (ConvertTo-TrustRawJson -Trusts @()) | Should -Be '[]'
+        # Windows PowerShell 5.1 writes an empty array as "[" and "]" on separate lines.
+        ((ConvertTo-TrustRawJson -Trusts @()) -replace '\s', '') | Should -Be '[]'
     }
 
     It 'gives both ends of a trust the same relationship key' {
