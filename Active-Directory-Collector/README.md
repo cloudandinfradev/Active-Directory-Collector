@@ -34,7 +34,7 @@ The collector is strictly read-only.
 | AD DS tools | `repadmin`, `dcdiag`, `nltest`, `netdom`, `dfsrmig` (RSAT-ADDS-Tools). Missing tools are reported as NotAvailable and the matching fallbacks are used. |
 | DnsServer module | RSAT-DNS-Server. Optional: without it, DNS data is read through the `root\MicrosoftDNS` CIM provider. |
 | Identity | Domain Admin, or an equivalent delegated account that can read AD, DNS, event logs and remote CIM on every DC. |
-| Elevation | Run from an elevated prompt. Without elevation dcdiag, wbadmin, event logs and some CIM data are partial (pre-flight shows WARN). |
+| Elevation | Run from an elevated prompt. Without elevation dcdiag, event logs and some CIM data are partial (pre-flight shows WARN). |
 | Network | AD Web Services (TCP 9389), LDAP, RPC, WinRM (TCP 5985) or DCOM to each DC. |
 
 ### Adding RSAT on a member server
@@ -54,8 +54,8 @@ Client operating systems are not a supported execution host, but they work with 
 
 | Host | Coverage |
 |---|---|
-| Writable Domain Controller (recommended) | Full coverage, including `dfsrmig` and the local Windows Server Backup check. |
-| Member server with RSAT | Full AD and DNS coverage. `dfsrmig` is not available, so SYSVOL state comes from `msDFSR-Flags` in AD. The local `wbadmin` check is not available. |
+| Writable Domain Controller (recommended) | Full coverage, including `dfsrmig`. |
+| Member server with RSAT | Full AD and DNS coverage. `dfsrmig` is not available, so SYSVOL state comes from `msDFSR-Flags` in AD. |
 | Read-only Domain Controller | Works, but a writable DC is preferred. |
 
 ## Running it
@@ -126,7 +126,7 @@ dcdiag or repadmin has been running. dcdiag is the slowest step, typically a few
 | `02` to `24` | One CSV per area: forest, domains, suffixes, DCs, FSMO, trusts, sites, subnets, site links, replication, dcdiag, backup, Recycle Bin, tombstone, DNS servers, forwarders, zones, conditional forwarders, SYSVOL, time, DC DNS client, DC locator SRV checks, ports and LDAPS. |
 | `98-Collection-Sources.csv` | Primary and fallback source per file, and whether a fallback was used. |
 | `99-Collection-Issues.csv` | Every problem met during collection. |
-| `Raw-Evidence\` | Unmodified native tool output (repadmin, dcdiag, nltest, w32tm, dfsrmig, dnscmd, netdom, wbadmin, whoami). |
+| `Raw-Evidence\` | Unmodified native tool output (repadmin, dcdiag, nltest, w32tm, dfsrmig, dnscmd, netdom, whoami). |
 | `Collection-Manifest.json` | Every expected file with status, record count and SHA-256, including files that are empty, skipped or NotAvailable. |
 | `collection.log` | Timestamped log (UTC). |
 

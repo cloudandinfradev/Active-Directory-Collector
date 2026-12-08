@@ -19,7 +19,7 @@ file, the sources actually used and whether a fallback was used.
 | 10-Site-Links.csv | SitesSubnets | Get-ADReplicationSiteLink, Get-ADReplicationSiteLinkBridge, IP transport options | none | `repadmin-bridgeheads.txt`, `repadmin-istg.txt` |
 | 11-Replication-Summary.csv | Replication | `repadmin /showrepl * /csv`, `repadmin /replsummary` | Get-ADReplicationPartnerMetadata and Get-ADReplicationFailure (also used as a cross-check when repadmin works) | `repadmin-showrepl.csv`, `repadmin-replsummary.txt`, `repadmin-showconn.txt`, `repadmin-queue.txt` |
 | 12-DCDiag-Summary.csv | Diagnostics | `dcdiag /s:<DC> /test:<name> ... /v` (English output parsed; other languages kept as raw only) | none | `dcdiag\<DC>-dcdiag.txt` |
-| 13-AD-Backup-Metadata.csv | Backup | Get-ADReplicationAttributeMetadata (`dSASignature`) per naming context, `repadmin /showbackup *`, `wbadmin get versions` (local), Microsoft-Windows-Backup event log per DC | `repadmin /showbackup` when the AD module read fails | `repadmin-showbackup.txt`, `wbadmin-get-versions.txt` |
+| 13-AD-Backup-Metadata.csv | Backup | Get-ADReplicationAttributeMetadata (`dSASignature`) per naming context, `repadmin /showbackup *` | `repadmin /showbackup` when the AD module read fails | `repadmin-showbackup.txt` |
 | 14-Recycle-Bin.csv | ForestDomain | Get-ADOptionalFeature | none | |
 | 15-Tombstone-Configuration.csv | ForestDomain | Get-ADObject `CN=Directory Service` (`tombstoneLifetime`, `msDS-deletedObjectLifetime`) | none | |
 | 16-DNS-Servers.csv | DNS | DnsServer module (Get-DnsServerSetting, -Forwarder, -Recursion, -Scavenging, -RootHint, -Zone) | CIM `root\MicrosoftDNS` (MicrosoftDNS_Server / MicrosoftDNS_Zone) | `dnscmd\<server>-info.txt`, `dnscmd\<server>-enumzones.txt` |
@@ -45,6 +45,5 @@ runs. The allowed command shapes are:
 | w32tm | `/query ... /source`, `/configuration`, `/status`, `/peers`, `/monitor` |
 | dfsrmig | `/getglobalstate`, `/getmigrationstate` |
 | dnscmd | `<server> /info`, `/enumzones`, `/enumdirectorypartitions`, `/zoneinfo <zone>` |
-| wbadmin | `get versions`, `get status` |
 | netdom | `query fsmo`, `query dc`, `query trust` |
 | whoami | `/all`, `/fqdn`, `/upn` |

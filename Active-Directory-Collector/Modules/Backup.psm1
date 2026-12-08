@@ -6,20 +6,14 @@
     structured cross-check, Get-ADReplicationAttributeMetadata -Properties dSASignature,
     whose LastOriginatingChangeTime is the last AD-aware (VSS NTDS writer) backup.
 
-    Windows Server Backup: wbadmin get versions on the execution host only (wbadmin is
-    local-only and is present only with the Windows Server Backup feature), and the
-    Microsoft-Windows-Backup event log read remotely with Get-WinEvent for other DCs.
-
-    AD naming-context backup metadata and Windows Server Backup information are reported
-    as distinct record types. Third-party backup products are NotAssessed.
+    Windows Server Backup (wbadmin and the Microsoft-Windows-Backup event log) is not
+    checked: the backup product in use is unknown, and dSASignature records any AD-aware
+    backup whatever the product. Third-party backup products are NotAssessed.
 #>
 
 Import-Module (Join-Path -Path $PSScriptRoot -ChildPath 'Core.psm1')
 Import-Module (Join-Path -Path $PSScriptRoot -ChildPath 'NativeTools.psm1')
 
-# Microsoft-Windows-Backup/Operational event IDs. To be confirmed in testing (plan 20).
-$script:BackupSuccessEventIds = @(4, 14)
-$script:BackupFailureEventIds = @(5, 8, 9, 17, 22, 49, 50, 52, 517, 518, 521, 527, 528, 544, 545, 546, 561, 564, 612)
 
 function ConvertFrom-RepadminShowBackup {
     <#
@@ -175,96 +169,10 @@ function Get-BackupMetadata {
         }
     }
 
-    Get-WindowsServerBackupLocal -Context $Context
-    Get-WindowsServerBackupEvents -Context $Context
-
     New-CollectorRecord -Context $Context -Source 'Not assessed' -CollectionStatus 'NotApplicable' -Data ([ordered]@{
             RecordType   = 'ThirdPartyBackup'
             HealthStatus = 'NotAssessed'
         }) -Detail 'Third-party backup products cannot be assessed with Microsoft-native tooling. repadmin /showbackup does not prove that a usable server or system-state backup exists.'
 }
 
-function Get-WindowsServerBackupLocal {
-    <# .SYNOPSIS wbadmin get versions on the execution host (local-only, elevated, feature must be installed). #>
-    [CmdletBinding()]
-    param([Parameter(Mandatory = $true)] [hashtable]$Context)
-    $computer = [string]$Context.Environment.HostName
-    $data = [ordered]@{ RecordType = 'WindowsServerBackupLocal'; ComputerName = $computer; HealthStatus = 'NotAssessed' }
-
-    if ($Context.Environment.HostType -ne 'DomainController') {
-        New-CollectorRecord -Context $Context -Source 'wbadmin get versions' -CollectionStatus 'NotApplicable' -SourceServer $computer -Data $data -Detail 'The execution host is not a Domain Controller; wbadmin only reports local backups'
-        return
-    }
-    try { $r = Invoke-ReadOnlyNativeTool -Tool 'wbadmin' -Arguments @('get', 'versions') -TimeoutSeconds 300 -Context $Context }
-    catch {
-        New-CollectorRecord -Context $Context -Source 'wbadmin get versions' -CollectionStatus 'Failed' -SourceServer $computer -Data $data -Detail (Get-ErrorSummary -ErrorRecord $_)
-        return
-    }
-    if (-not $r.Available) {
-        New-CollectorRecord -Context $Context -Source 'wbadmin get versions' -CollectionStatus 'NotAvailable' -SourceServer $computer -Data $data -Detail 'wbadmin.exe not present (Windows Server Backup feature not installed)'
-        return
-    }
-    Add-RawEvidence -Context $Context -RelativePath 'wbadmin-get-versions.txt' -Lines (Get-NativeEvidenceLines -Result $r) -Source 'wbadmin get versions' -Module 'Backup'
-    $versions = @($r.StdOut | Where-Object { $_ -match '^\s*Version identifier:\s*(.+)$' } | ForEach-Object { ($_ -replace '^\s*Version identifier:\s*', '').Trim() })
-    $status = 'Success'
-    $detail = ''
-    if (-not $r.Succeeded) {
-        $status = 'Failed'
-        $detail = $r.Error
-        if ((@($r.StdOut) -join ' ') -match 'no backup|There are no') { $status = 'NoData'; $detail = 'No Windows Server Backup versions found' }
-        elseif ((@($r.StdOut) -join ' ') -match 'Access is denied|elevat') { $status = 'AccessDenied' }
-    }
-    if (-not $Context.Capabilities.EnglishUI) { $detail = ($detail + ' Output not parsed (non-English host); see raw file').Trim() }
-    $data['BackupVersionCount'] = $versions.Count
-    $data['LatestVersionIdentifier'] = $(if ($versions.Count -gt 0) { $versions[-1] } else { '' })
-    $data['RawFile'] = 'wbadmin-get-versions.txt'
-    New-CollectorRecord -Context $Context -Source 'wbadmin get versions' -CollectionStatus $status -SourceServer $computer -Data $data -Detail $detail
-}
-
-function Get-WindowsServerBackupEvents {
-    <# .SYNOPSIS Reads the Microsoft-Windows-Backup event log on each DC (last 30 days). #>
-    [CmdletBinding()]
-    param([Parameter(Mandatory = $true)] [hashtable]$Context)
-
-    $since = (Get-Date).AddDays(-30)
-    $progressItems = @(@(Get-InScopeDomainControllers -Context $Context))
-    $progressIndex = 0
-    foreach ($dc in $progressItems) {
-        $progressIndex++
-        Write-CollectorItemProgress -Context $Context -Activity 'Reading backup event log' -Item $dc.HostName -Index $progressIndex -Total $progressItems.Count
-        $data = [ordered]@{ RecordType = 'WindowsServerBackupEvents'; ComputerName = $dc.HostName; HealthStatus = 'NotAssessed' }
-        try {
-            $events = @(Get-WinEvent -ComputerName $dc.HostName -FilterHashtable @{ LogName = 'Microsoft-Windows-Backup'; StartTime = $since } -MaxEvents 500 -ErrorAction Stop)
-            $success = @($events | Where-Object { $script:BackupSuccessEventIds -contains [int]$_.Id } | Sort-Object -Property TimeCreated -Descending | Select-Object -First 1)
-            $failure = @($events | Where-Object { $script:BackupFailureEventIds -contains [int]$_.Id } | Sort-Object -Property TimeCreated -Descending | Select-Object -First 1)
-            $data['EventsLast30Days'] = $events.Count
-            $data['LastSuccessUtc'] = $(if ($success.Count -gt 0) { ConvertTo-IsoUtcString -Value $success[0].TimeCreated } else { '' })
-            $data['LastFailureUtc'] = $(if ($failure.Count -gt 0) { ConvertTo-IsoUtcString -Value $failure[0].TimeCreated } else { '' })
-            $data['LastFailureEventId'] = $(if ($failure.Count -gt 0) { $failure[0].Id } else { '' })
-            $health = 'Healthy'
-            if ($success.Count -eq 0) { $health = 'Observation' }
-            if ($failure.Count -gt 0 -and ($success.Count -eq 0 -or $failure[0].TimeCreated -gt $success[0].TimeCreated)) { $health = 'Warning' }
-            $data['HealthStatus'] = $health
-            New-CollectorRecord -Context $Context -Source 'Get-WinEvent (Microsoft-Windows-Backup)' -Domain $dc.Domain -SourceServer $dc.HostName -Data $data
-        }
-        catch {
-            $message = Get-ErrorSummary -ErrorRecord $_
-            $id = [string]$_.FullyQualifiedErrorId
-            $status = Get-ErrorCollectionStatus -ErrorRecord $_
-            if ($id -like 'NoMatchingEventsFound*' -or $message -match 'No events were found') {
-                $status = 'NoData'
-                $data['EventsLast30Days'] = 0
-                $data['HealthStatus'] = 'Observation'
-                $message = 'Windows Server Backup log present but no events in the last 30 days'
-            }
-            elseif ($message -match 'There is not an event log|could not be found|channel') {
-                $status = 'NotAvailable'
-                $message = 'Microsoft-Windows-Backup log not present (Windows Server Backup not installed): ' + $message
-            }
-            New-CollectorRecord -Context $Context -Source 'Get-WinEvent (Microsoft-Windows-Backup)' -CollectionStatus $status -Domain $dc.Domain -SourceServer $dc.HostName -Data $data -Detail $message
-        }
-    }
-}
-
-Export-ModuleMember -Function ConvertFrom-RepadminShowBackup, Get-BackupHealth, Get-NamingContextTargets, Get-BackupMetadata,
-Get-WindowsServerBackupLocal, Get-WindowsServerBackupEvents
+Export-ModuleMember -Function ConvertFrom-RepadminShowBackup, Get-BackupHealth, Get-NamingContextTargets, Get-BackupMetadata

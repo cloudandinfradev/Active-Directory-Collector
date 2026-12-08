@@ -33,7 +33,7 @@ $script:FileDefinitions = @(
     @{ File = '10-Site-Links.csv'; Key = 'SiteLinks'; Type = 'SiteLinks'; Module = 'SitesSubnets'; Primary = 'Get-ADReplicationSiteLink; Get-ADReplicationSiteLinkBridge'; Fallback = @(); Columns = @('RecordType', 'Name', 'SitesIncluded', 'SiteLinksIncluded', 'Cost', 'ReplicationFrequencyInMinutes', 'InterSiteTransportProtocol', 'OptionsRaw', 'OptionsDecoded', 'ChangeNotificationEnabled', 'HasSchedule', 'ScheduleRaw', 'BridgeAllSiteLinks', 'Description', 'HealthStatus') }
     @{ File = '11-Replication-Summary.csv'; Key = 'Replication'; Type = 'Replication'; Module = 'Replication'; Primary = 'repadmin /showrepl * /csv; repadmin /replsummary'; Fallback = @('Get-ADReplicationPartnerMetadata; Get-ADReplicationFailure'); Columns = @('DestinationDC', 'DestinationSite', 'NamingContext', 'SourceDC', 'SourceSite', 'TransportType', 'LastAttemptUtc', 'LastSuccessUtc', 'LastFailureUtc', 'LastResultCode', 'ConsecutiveFailures', 'HoursSinceLastSuccess', 'TombstoneLifetimeDays', 'TombstoneRisk', 'DestinationLargestDelta', 'SourceLargestDelta', 'ReportedFailureCount', 'FirstFailureTimeUtc', 'PrimarySource', 'CrossCheckStatus', 'CrossCheckDetail', 'HealthStatus') }
     @{ File = '12-DCDiag-Summary.csv'; Key = 'DCDiag'; Type = 'DCDiag'; Module = 'Diagnostics'; Primary = 'dcdiag /s:<DC> /test:<name> /v'; Fallback = @(); Columns = @('DomainController', 'Test', 'Entity', 'Result', 'ParseStatus', 'RawFile', 'ExitCode', 'HealthStatus') }
-    @{ File = '13-AD-Backup-Metadata.csv'; Key = 'BackupMetadata'; Type = 'Backup'; Module = 'Backup'; Primary = 'repadmin /showbackup *; Get-ADReplicationAttributeMetadata (dSASignature)'; Fallback = @('repadmin /showbackup (fallback)'); Columns = @('RecordType', 'NamingContext', 'QueriedServer', 'LastBackupUtc', 'DaysSinceLastBackup', 'DSASignatureVersion', 'OriginatingDSA', 'RepadminLastBackupUtc', 'CrossCheckStatus', 'TombstoneLifetimeDays', 'ComputerName', 'BackupVersionCount', 'LatestVersionIdentifier', 'RawFile', 'EventsLast30Days', 'LastSuccessUtc', 'LastFailureUtc', 'LastFailureEventId', 'HealthStatus') }
+    @{ File = '13-AD-Backup-Metadata.csv'; Key = 'BackupMetadata'; Type = 'Backup'; Module = 'Backup'; Primary = 'repadmin /showbackup *; Get-ADReplicationAttributeMetadata (dSASignature)'; Fallback = @('repadmin /showbackup (fallback)'); Columns = @('RecordType', 'NamingContext', 'QueriedServer', 'LastBackupUtc', 'DaysSinceLastBackup', 'DSASignatureVersion', 'OriginatingDSA', 'RepadminLastBackupUtc', 'CrossCheckStatus', 'TombstoneLifetimeDays', 'HealthStatus') }
     @{ File = '14-Recycle-Bin.csv'; Key = 'RecycleBin'; Type = 'RecycleBin'; Module = 'ForestDomain'; Primary = 'Get-ADOptionalFeature'; Fallback = @(); Columns = @('FeatureName', 'FeatureGUID', 'Enabled', 'EnabledScopes', 'FeatureScope', 'RequiredForestMode', 'IsDisableable') }
     @{ File = '15-Tombstone-Configuration.csv'; Key = 'Tombstone'; Type = 'Tombstone'; Module = 'ForestDomain'; Primary = 'Get-ADObject (CN=Directory Service)'; Fallback = @(); Columns = @('ObjectDN', 'TombstoneLifetimeConfigured', 'TombstoneLifetimeExplicit', 'DeletedObjectLifetimeConfigured', 'DeletedObjectLifetimeExplicit', 'EffectiveTombstoneLifetimeDays', 'EffectiveDeletedObjectLifetimeDays', 'EffectiveValueNote') }
     @{ File = '16-DNS-Servers.csv'; Key = 'DNSServers'; Type = 'DnsServers'; Module = 'DNS'; Primary = 'DnsServer module'; Fallback = @('CIM root\MicrosoftDNS'); Columns = @('DnsServer', 'ServerAddresses', 'Roles', 'IsDomainController', 'Interrogated', 'DnsVersion', 'RecursionEnabled', 'RecursionTimeoutSeconds', 'RecursionAdditionalTimeoutSeconds', 'RecursionRetryIntervalSeconds', 'RecursionSecureResponse', 'ForwarderCount', 'ForwardingTimeoutSeconds', 'UseRootHint', 'IsSlave', 'ScavengingEnabled', 'ScavengingIntervalHours', 'LastScavengeTimeUtc', 'RootHintCount', 'RootHints', 'ZoneCount', 'ConditionalForwarderCount', 'FallbackUsed') }
@@ -67,7 +67,6 @@ $script:ExpectedRawEvidence = @(
     @{ File = 'dfsrmig-getglobalstate.txt'; Source = 'dfsrmig /getglobalstate'; Module = 'SysvolTime' }
     @{ File = 'dfsrmig-getmigrationstate.txt'; Source = 'dfsrmig /getmigrationstate'; Module = 'SysvolTime' }
     @{ File = 'netdom-query-fsmo.txt'; Source = 'netdom query fsmo'; Module = 'FSMO' }
-    @{ File = 'wbadmin-get-versions.txt'; Source = 'wbadmin get versions'; Module = 'Backup' }
 )
 
 function Get-EvidenceFileDefinitions {
@@ -160,6 +159,25 @@ function Initialize-CollectionOutputFolder {
     $folder
 }
 
+# Windows PowerShell 5.1 file APIs fail on paths of 260 characters or more (MAX_PATH).
+$script:MaxPathLength = 259
+
+# Room kept for the longest relative path the collector writes under the collection folder,
+# for example Raw-Evidence\dnscmd\<DC FQDN>-enumzones.txt with a long DC name.
+$script:RelativePathAllowance = 100
+
+function Get-OutputPathHeadroom {
+    <#
+    .SYNOPSIS
+        Returns how many characters the collection folder leaves for file names under the
+        Windows path limit, and whether that is enough (Headroom >= RelativePathAllowance).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)] [string]$Folder)
+    $headroom = $script:MaxPathLength - ($Folder.TrimEnd('\').Length + 1)
+    [pscustomobject]@{ FolderLength = $Folder.TrimEnd('\').Length; Headroom = $headroom; Required = $script:RelativePathAllowance; Sufficient = ($headroom -ge $script:RelativePathAllowance) }
+}
+
 function Write-Utf8TextFile {
     <#
     .SYNOPSIS
@@ -173,6 +191,9 @@ function Write-Utf8TextFile {
         [AllowEmptyCollection()] [AllowNull()] [string[]]$Lines
     )
     $full = Assert-OutputPath -Context $Context -Path $Path
+    if ($full.Length -gt $script:MaxPathLength) {
+        throw ('The file path is ' + $full.Length + ' characters, over the Windows limit of ' + $script:MaxPathLength + '. Run the collector again with a shorter -OutputPath, for example -OutputPath C:\ADC-Output. Path: ' + $full)
+    }
     $parent = Split-Path -Path $full -Parent
     if ($parent) { $null = New-OutputDirectory -Context $Context -Path $parent }
     $text = ''
@@ -472,5 +493,5 @@ function New-EvidenceArchive {
 }
 
 Export-ModuleMember -Function Get-EvidenceFileDefinitions, Get-ExportColumns, Get-FullPathSafe, Assert-OutputPath, New-OutputDirectory,
-Initialize-CollectionOutputFolder, Write-Utf8TextFile, Export-CollectorCsv, Export-CollectorJson, Get-FileSha256, Add-ManifestEntry,
+Initialize-CollectionOutputFolder, Get-OutputPathHeadroom, Write-Utf8TextFile, Export-CollectorCsv, Export-CollectorJson, Get-FileSha256, Add-ManifestEntry,
 Test-SourceMatchesFallback, Get-CollectionSummary, Export-CollectionEvidence, New-EvidenceArchive

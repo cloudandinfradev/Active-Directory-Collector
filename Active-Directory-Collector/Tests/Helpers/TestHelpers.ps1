@@ -460,9 +460,6 @@ function global:Invoke-FakeWinEvent {
     param($ComputerName, $FilterHashtable)
     $d = Get-FakeData
     $log = [string]$FilterHashtable.LogName
-    if ($log -eq 'Microsoft-Windows-Backup' -and $ComputerName -eq 'dc01.example.local') {
-        return @([pscustomobject]@{ Id = 4; TimeCreated = $d.Now.AddDays(-1) }, [pscustomobject]@{ Id = 14; TimeCreated = $d.Now.AddDays(-1) })
-    }
     if ($log -eq 'DFS Replication' -and $ComputerName -eq 'dc02.example.local') {
         return @([pscustomobject]@{ Id = 2213; TimeCreated = $d.Now.AddDays(-2) }, [pscustomobject]@{ Id = 2212; TimeCreated = $d.Now.AddDays(-2).AddMinutes(5) })
     }
