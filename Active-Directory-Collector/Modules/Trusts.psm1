@@ -167,7 +167,11 @@ function Invoke-TrustSecureChannelQuery {
     $collected = 0
     $errors = 0
     $denied = 0
-    foreach ($dc in @(Get-InScopeDomainControllers -Context $Context -Domain $SourceDomain)) {
+    $progressItems = @(@(Get-InScopeDomainControllers -Context $Context -Domain $SourceDomain))
+    $progressIndex = 0
+    foreach ($dc in $progressItems) {
+        $progressIndex++
+        Write-CollectorItemProgress -Context $Context -Activity ('Secure channel to ' + $TrustedDomain) -Item $dc.HostName -Index $progressIndex -Total $progressItems.Count
         $queried++
         try {
             $r = Invoke-ReadOnlyNativeTool -Tool 'nltest' -Arguments @(('/server:' + $dc.HostName), ('/sc_query:' + $TrustedDomain)) -TimeoutSeconds 60 -Context $Context

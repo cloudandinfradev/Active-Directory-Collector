@@ -361,7 +361,11 @@ function Get-DomainControllerInventory {
     $configServer = $Context.Environment.DiscoveryServer
     $inventoryHosts = @{}
 
-    foreach ($dc in @(Get-InScopeDomainControllers -Context $Context)) {
+    $progressItems = @(@(Get-InScopeDomainControllers -Context $Context))
+    $progressIndex = 0
+    foreach ($dc in $progressItems) {
+        $progressIndex++
+        Write-CollectorItemProgress -Context $Context -Activity 'Reading DC details' -Item $dc.HostName -Index $progressIndex -Total $progressItems.Count
         $inventoryHosts[$dc.HostName] = $true
         $details = @()
         $collectionStatus = 'Success'
@@ -570,7 +574,11 @@ function Test-DomainControllerPorts {
     foreach ($r in $results) { $byKey[([string]$r.ComputerName).ToLowerInvariant() + ':' + $r.Port] = $r }
 
     $fullLanguage = Test-FullLanguageMode
-    foreach ($dc in $dcs) {
+    $progressItems = @($dcs)
+    $progressIndex = 0
+    foreach ($dc in $progressItems) {
+        $progressIndex++
+        Write-CollectorItemProgress -Context $Context -Activity 'Checking LDAPS certificate' -Item $dc.HostName -Index $progressIndex -Total $progressItems.Count
         $hostData = $null
         if ($Context.DcHostData.ContainsKey($dc.HostName)) { $hostData = $Context.DcHostData[$dc.HostName] }
         $dnsRoleKnown = ($null -ne $hostData -and $hostData.Services.Count -gt 0)

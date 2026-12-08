@@ -86,4 +86,104 @@ function Initialize-CollectorLog {
     $Context.LogPath = $Path
 }
 
-Export-ModuleMember -Function Write-CollectorLog, Initialize-CollectorLog
+# Progress ids: 1 = collection areas, 2 = items (DCs, DNS servers) inside an area,
+# 3 = a running native tool (dcdiag, repadmin and so on).
+$script:SectionProgressId = 1
+$script:ItemProgressId = 2
+$script:ToolProgressId = 3
+
+function Test-CollectorConsoleQuiet {
+    <# .SYNOPSIS True when console progress is switched off (Options.Quiet). #>
+    [CmdletBinding()]
+    param([hashtable]$Context)
+    if ($null -eq $Context -or $null -eq $Context.Options) { return $false }
+    [bool]$Context.Options['Quiet']
+}
+
+function Write-CollectorStatus {
+    <#
+    .SYNOPSIS
+        Writes a timestamped progress line to the console so the operator can see the
+        collector is working. Console only: the log has its own lines.
+    #>
+    [CmdletBinding()]
+    param(
+        [hashtable]$Context,
+        [Parameter(Mandatory = $true)] [AllowEmptyString()] [string]$Message,
+        [ValidateSet('Step', 'Detail', 'Done', 'Warn')] [string]$Kind = 'Step'
+    )
+    if (Test-CollectorConsoleQuiet -Context $Context) { return }
+    $stamp = (Get-Date).ToString('HH:mm:ss')
+    switch ($Kind) {
+        'Step' { Write-Host ('[' + $stamp + '] ' + $Message) -ForegroundColor Cyan }
+        'Detail' { Write-Host ('[' + $stamp + ']     ' + $Message) -ForegroundColor Gray }
+        'Done' { Write-Host ('[' + $stamp + ']     ' + $Message) -ForegroundColor DarkGray }
+        'Warn' { Write-Host ('[' + $stamp + ']     ' + $Message) -ForegroundColor Yellow }
+    }
+}
+
+function Write-CollectorSectionProgress {
+    <# .SYNOPSIS Updates the overall progress bar for collection area Index of Total. #>
+    [CmdletBinding()]
+    param(
+        [hashtable]$Context,
+        [Parameter(Mandatory = $true)] [string]$Name,
+        [Parameter(Mandatory = $true)] [int]$Index,
+        [Parameter(Mandatory = $true)] [int]$Total
+    )
+    if (Test-CollectorConsoleQuiet -Context $Context) { return }
+    $percent = [int][Math]::Min(100, [Math]::Max(0, (($Index - 1) * 100) / [Math]::Max(1, $Total)))
+    Write-Progress -Id $script:SectionProgressId -Activity 'Active Directory Collector' -Status ('Area ' + $Index + ' of ' + $Total + ': ' + $Name) -PercentComplete $percent
+}
+
+function Write-CollectorItemProgress {
+    <#
+    .SYNOPSIS
+        Shows which DC or server an area is working on (item Index of Total), as a
+        progress bar and a console line.
+    #>
+    [CmdletBinding()]
+    param(
+        [hashtable]$Context,
+        [Parameter(Mandatory = $true)] [string]$Activity,
+        [AllowEmptyString()] [string]$Item = '',
+        [int]$Index = 0,
+        [int]$Total = 0
+    )
+    if (Test-CollectorConsoleQuiet -Context $Context) { return }
+    $status = $Item
+    if ($Total -gt 0) { $status = $Item + ' (' + $Index + ' of ' + $Total + ')' }
+    $percent = 0
+    if ($Total -gt 0) { $percent = [int][Math]::Min(100, [Math]::Max(0, (($Index - 1) * 100) / $Total)) }
+    Write-Progress -Id $script:ItemProgressId -ParentId $script:SectionProgressId -Activity $Activity -Status $status -PercentComplete $percent
+    Write-CollectorStatus -Context $Context -Kind Detail -Message ($Activity + ': ' + $status)
+}
+
+function Write-CollectorToolProgress {
+    <# .SYNOPSIS Heartbeat while a native tool runs: the tool, its target and the elapsed time. #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [string]$Tool,
+        [AllowEmptyString()] [string]$Target = '',
+        [int]$ElapsedSeconds = 0,
+        [int]$TimeoutSeconds = 0,
+        [switch]$Completed
+    )
+    if ($Completed) { Write-Progress -Id $script:ToolProgressId -Activity ('Running ' + $Tool) -Completed; return }
+    $status = ([string]$ElapsedSeconds + 's elapsed')
+    if ($TimeoutSeconds -gt 0) { $status = $status + ' (time limit ' + $TimeoutSeconds + 's)' }
+    if ($Target) { $status = $Target + ': ' + $status }
+    Write-Progress -Id $script:ToolProgressId -ParentId $script:ItemProgressId -Activity ('Running ' + $Tool) -Status $status
+}
+
+function Complete-CollectorProgress {
+    <# .SYNOPSIS Clears the item and tool bars, and the area bar with -All. #>
+    [CmdletBinding()]
+    param([switch]$All)
+    Write-Progress -Id $script:ToolProgressId -Activity 'Running' -Completed
+    Write-Progress -Id $script:ItemProgressId -Activity 'Working' -Completed
+    if ($All) { Write-Progress -Id $script:SectionProgressId -Activity 'Active Directory Collector' -Completed }
+}
+
+Export-ModuleMember -Function Write-CollectorLog, Initialize-CollectorLog, Test-CollectorConsoleQuiet, Write-CollectorStatus,
+Write-CollectorSectionProgress, Write-CollectorItemProgress, Write-CollectorToolProgress, Complete-CollectorProgress

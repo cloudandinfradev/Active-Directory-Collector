@@ -114,7 +114,7 @@
         'New-Object', 'New-TimeSpan'
         'Import-Module', 'Import-PowerShellDataFile', 'Export-ModuleMember'
         'Join-Path', 'Split-Path'
-        'Write-Verbose', 'Write-Warning', 'Write-Host', 'Write-Output', 'Write-Debug'
+        'Write-Verbose', 'Write-Warning', 'Write-Host', 'Write-Output', 'Write-Debug', 'Write-Progress'
         'Add-Member', 'Read-Host'
         # Write commands: allowed only in the files listed in RestrictedWriteCommands.
         'Export-Csv', 'Out-File', 'Set-Content', 'Add-Content', 'New-Item', 'Compress-Archive'

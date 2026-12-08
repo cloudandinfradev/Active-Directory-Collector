@@ -165,7 +165,11 @@ function Get-ReplicationInventory {
     # AD module per DC (structured cross-check).
     $adRows = @{}
     $adStatusByDc = @{}
-    foreach ($dc in $dcs) {
+    $progressItems = @($dcs)
+    $progressIndex = 0
+    foreach ($dc in $progressItems) {
+        $progressIndex++
+        Write-CollectorItemProgress -Context $Context -Activity 'Reading replication partners' -Item $dc.HostName -Index $progressIndex -Total $progressItems.Count
         $short = Get-ShortHostName -HostName $dc.HostName
         try {
             $metadata = @(Get-ADReplicationPartnerMetadata -Target $dc.HostName -PartnerType Inbound -Partition '*' -ErrorAction Stop)
