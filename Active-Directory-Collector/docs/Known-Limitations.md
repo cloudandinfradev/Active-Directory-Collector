@@ -16,9 +16,9 @@
 - **Public DNS resolvers are not interrogated.** A public resolver configured on a DC is
   reported as an observation in `22-DC-DNS-Client-Settings.csv`, but no query is sent to it.
 - **Third-party backup products are not assessed.** AD-aware backup state comes from the
-  `dSASignature` metadata (which any AD-aware backup updates), `repadmin /showbackup`, local
-  `wbadmin` and the Microsoft-Windows-Backup event log. Product-specific checks are recorded
-  as NotAssessed.
+  `dSASignature` metadata (which any AD-aware backup updates, whatever the product) and
+  `repadmin /showbackup`. Windows Server Backup (`wbadmin`, Microsoft-Windows-Backup event log)
+  is not checked. Product-specific checks are recorded as NotAssessed.
 
 ## Health thresholds (assumptions)
 
@@ -30,8 +30,6 @@ not values from a standard, and may need tuning:
 - **Tombstone risk:** time since the last successful replication at or beyond half the
   tombstone lifetime is Approaching; at or beyond the lifetime is Exceeds.
 - **LDAPS certificate:** fewer than 30 days remaining is Warning; expired is Critical.
-- **Backup event IDs:** the Microsoft-Windows-Backup/Operational success and failure event
-  IDs (`Modules\Backup.psm1`) still need to be confirmed against a live system.
 
 ## Data sources
 
@@ -42,8 +40,6 @@ not values from a standard, and may need tuning:
 - **dfsrmig runs only on a Domain Controller.** On a member server the SYSVOL mechanism is
   decided from `msDFSR-Flags` and the presence of the DFSR and FRS SYSVOL objects in AD.
   `dfsrmig` reports the state of the current domain only, so other domains always use AD.
-- **Windows Server Backup is checked locally only.** `wbadmin get versions` runs on the
-  execution host. Other DCs are covered by their Backup event log and the AD metadata.
 - **The CIM fallback for DNS is partial.** Without the DnsServer module, root hints and
   DNSSEC settings are NotAvailable and the replication scope of zones is not reported.
 - **Get-DnsServer full output is not saved.** `dnscmd /info` and `/enumzones` are kept as

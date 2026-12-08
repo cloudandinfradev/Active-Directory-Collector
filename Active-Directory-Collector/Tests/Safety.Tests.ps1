@@ -121,7 +121,6 @@ Describe 'Native tool allow-list' {
         @{ Tool = 'dfsrmig'; Line = '/getmigrationstate' }
         @{ Tool = 'dnscmd'; Line = 'dc01.example.local /enumzones' }
         @{ Tool = 'dnscmd'; Line = 'dc01.example.local /info' }
-        @{ Tool = 'wbadmin'; Line = 'get versions' }
         @{ Tool = 'netdom'; Line = 'query fsmo' }
         @{ Tool = 'netdom'; Line = 'query trust /domain:example.local' }
         @{ Tool = 'whoami'; Line = '/all' }
@@ -137,7 +136,7 @@ Describe 'Native tool allow-list' {
 
     It 'returns Available = false when the tool is not present' {
         Mock -ModuleName NativeTools -CommandName Resolve-NativeToolPath -MockWith { $null }
-        $result = Invoke-ReadOnlyNativeTool -Tool 'wbadmin' -Arguments @('get', 'versions')
+        $result = Invoke-ReadOnlyNativeTool -Tool 'dfsrmig' -Arguments @('/getglobalstate')
         $result.Available | Should -BeFalse
         $result.Error | Should -Match 'not present'
         Should -Invoke -ModuleName NativeTools -CommandName Invoke-NativeProcess -Times 0 -Exactly -Scope It

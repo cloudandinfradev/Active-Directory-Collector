@@ -173,7 +173,7 @@ function Test-ExecutionEnvironment {
     if ($identity) { Add-PreFlightResult -Context $Context -Check 'Current identity determined' -Result 'PASS' -Detail $identity -Source 'whoami /all' }
     else { Add-PreFlightResult -Context $Context -Check 'Current identity determined' -Result 'WARN' -Detail 'Could not determine the current identity' -Source 'whoami /all' }
     if ($elevated) { Add-PreFlightResult -Context $Context -Check 'Running elevated' -Result 'PASS' -Detail 'Elevated token' -Source 'whoami /all' }
-    else { Add-PreFlightResult -Context $Context -Check 'Running elevated' -Result 'WARN' -Detail 'Not elevated: dcdiag, wbadmin, event log and some CIM data will be partial. Run from an elevated prompt for full coverage.' -Source 'whoami /all' }
+    else { Add-PreFlightResult -Context $Context -Check 'Running elevated' -Result 'WARN' -Detail 'Not elevated: dcdiag, event log and some CIM data will be partial. Run from an elevated prompt for full coverage.' -Source 'whoami /all' }
 
     # Host type and domain membership.
     if ($null -ne $cs) {
@@ -191,7 +191,7 @@ function Test-ExecutionEnvironment {
             Add-PreFlightResult -Context $Context -Check 'Execution host' -Result 'PASS' -Detail 'Domain Controller' -Source 'CIM Win32_ComputerSystem.DomainRole'
         }
         elseif ($hostType -eq 'MemberServer') {
-            Add-PreFlightResult -Context $Context -Check 'Execution host' -Result 'PASS' -Detail 'Member server (dfsrmig and the local wbadmin check are not available)' -Source 'CIM Win32_ComputerSystem.DomainRole'
+            Add-PreFlightResult -Context $Context -Check 'Execution host' -Result 'PASS' -Detail 'Member server (dfsrmig is not available)' -Source 'CIM Win32_ComputerSystem.DomainRole'
         }
         else {
             Add-PreFlightResult -Context $Context -Check 'Execution host' -Result 'WARN' -Detail ($hostType + ' is not a supported execution host; use a Domain Controller or member server') -Source 'CIM Win32_ComputerSystem.DomainRole'
@@ -255,12 +255,11 @@ function Test-RequiredComponents {
         nltest   = 'Trust secure channel queries and DC locator raw evidence are NotAvailable'
         w32tm    = 'Time configuration falls back to the registry (StdRegProv)'
         dfsrmig  = 'SYSVOL migration state falls back to msDFSR-Flags in AD (expected on a member server)'
-        wbadmin  = 'Windows Server Backup not installed: local backup versions NotAvailable'
         netdom   = 'netdom query fsmo raw evidence NotAvailable'
         dnscmd   = 'dnscmd raw evidence NotAvailable'
         whoami   = 'Elevation is detected through .NET instead'
     }
-    foreach ($tool in @('repadmin', 'dcdiag', 'nltest', 'w32tm', 'dfsrmig', 'wbadmin', 'netdom', 'dnscmd', 'whoami')) {
+    foreach ($tool in @('repadmin', 'dcdiag', 'nltest', 'w32tm', 'dfsrmig', 'netdom', 'dnscmd', 'whoami')) {
         $info = Get-NativeToolInfo -Tool $tool
         $Context.Capabilities.Tools[$tool] = $info
         if ($info.Present) {

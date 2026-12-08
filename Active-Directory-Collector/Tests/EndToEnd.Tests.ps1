@@ -57,8 +57,10 @@ Describe 'Full collection against the synthetic forest' {
         }
     }
 
-    It 'lists missing raw evidence as NotAvailable (wbadmin is not installed)' {
-        ($manifest.Files | Where-Object { $_.File -eq 'Raw-Evidence/wbadmin-get-versions.txt' }).Status | Should -Be 'NotAvailable'
+    It 'records raw evidence in the manifest and no longer runs Windows Server Backup checks' {
+        @($manifest.Files | Where-Object { $_.File -like '*wbadmin*' }).Count | Should -Be 0
+        @(Import-EvidenceCsv '13-AD-Backup-Metadata.csv' | Where-Object { $_.RecordType -like 'WindowsServerBackup*' }).Count | Should -Be 0
+        Should -Invoke -ModuleName NativeTools -CommandName Invoke-NativeProcess -Times 0 -Exactly -ParameterFilter { $FilePath -like '*wbadmin*' } -Scope Describe
         ($manifest.Files | Where-Object { $_.File -eq 'Raw-Evidence/repadmin-showrepl.csv' }).Status | Should -Be 'Success'
     }
 

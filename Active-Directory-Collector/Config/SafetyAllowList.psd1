@@ -83,11 +83,6 @@
                 '/restart', '/writebackfiles', '/zonepause', '/zoneresume', '/zonerefresh',
                 '/resetlistenaddresses', '/createdirectorypartition', '/deletedirectorypartition')
         }
-        wbadmin  = @{
-            Executable = 'wbadmin.exe'
-            Allowed    = @('^get versions$', '^get status$')
-            Prohibited = @('start', 'stop', 'delete', 'enable', 'disable', 'restore', 'recover')
-        }
         netdom   = @{
             Executable = 'netdom.exe'
             Allowed    = @('^query (fsmo|dc|trust)( /domain:{NAME})?$')
