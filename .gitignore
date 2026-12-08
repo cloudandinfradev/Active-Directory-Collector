@@ -1,0 +1,5 @@
+# Collected evidence must never be committed.
+Active-Directory-Collector/Output/*
+!Active-Directory-Collector/Output/README.txt
+Active-Directory-Collector/Tests/TestResults.xml
+Active-Directory-Collector/dist/

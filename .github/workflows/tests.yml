@@ -1,0 +1,87 @@
+name: Tests
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Windows PowerShell 5.1 + Pester 5
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show PowerShell version
+        run: $PSVersionTable | Format-Table -AutoSize | Out-String | Write-Host
+
+      - name: Install Pester 5 and PSScriptAnalyzer (CI only)
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
+          Install-Module -Name Pester -MinimumVersion 5.5.0 -MaximumVersion 5.99.99 -Force -SkipPublisherCheck -Scope CurrentUser
+          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+
+      - name: PSScriptAnalyzer (errors fail the build)
+        run: |
+          $results = Invoke-ScriptAnalyzer -Path Active-Directory-Collector -Recurse -Severity Error, Warning
+          $results | Format-Table -AutoSize RuleName, Severity, ScriptName, Line, Message | Out-String -Width 300 | Write-Host
+          $errors = @($results | Where-Object { $_.Severity -eq 'Error' })
+          if ($errors.Count -gt 0) { throw ('PSScriptAnalyzer found ' + $errors.Count + ' error(s)') }
+
+      - name: Run Pester tests
+        run: .\Active-Directory-Collector\Tests\Invoke-Tests.ps1 -ResultPath "$env:RUNNER_TEMP\TestResults.xml" -SampleOutputPath "$env:RUNNER_TEMP\sample-output"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: ${{ runner.temp }}\TestResults.xml
+
+      - name: Upload synthetic sample output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sample-output-synthetic
+          path: ${{ runner.temp }}\sample-output
+          if-no-files-found: ignore
+
+      - name: Build release package
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'package\Active-Directory-Collector'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item -Path Active-Directory-Collector\Start-ActiveDirectoryCollector.ps1, Active-Directory-Collector\Config, Active-Directory-Collector\Modules, Active-Directory-Collector\Build, Active-Directory-Collector\docs -Destination $stage -Recurse
+          Copy-Item -Path Active-Directory-Collector\README.md -Destination $stage
+          New-Item -ItemType Directory -Path (Join-Path $stage 'Output') -Force | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'Active-Directory-Collector.zip'
+          Compress-Archive -Path $stage -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash
+          Set-Content -Path ($zip + '.sha256.txt') -Value ($hash + '  Active-Directory-Collector.zip') -Encoding ASCII
+          Write-Host "Release package SHA-256: $hash"
+
+      - name: Upload release package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Active-Directory-Collector-release
+          path: |
+            ${{ runner.temp }}\Active-Directory-Collector.zip
+            ${{ runner.temp }}\Active-Directory-Collector.zip.sha256.txt
+
+      - name: Build single-script release (unsigned)
+        run: .\Active-Directory-Collector\Build\Build-SingleScript.ps1 -OutputPath "$env:RUNNER_TEMP\dist\Start-ActiveDirectoryCollector.ps1"
+
+      - name: Upload single-script release
+        uses: actions/upload-artifact@v4
+        with:
+          name: Active-Directory-Collector-single-script-unsigned
+          path: |
+            ${{ runner.temp }}\dist\Start-ActiveDirectoryCollector.ps1
+            ${{ runner.temp }}\dist\Start-ActiveDirectoryCollector.ps1.sha256.txt
