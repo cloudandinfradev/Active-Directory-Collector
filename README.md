@@ -20,3 +20,9 @@ The source lives in [Active-Directory-Collector](Active-Directory-Collector/). S
 [README](Active-Directory-Collector/README.md) for prerequisites, usage, output and exit codes.
 
 [![Tests](https://github.com/cloudandinfradev/Active-Directory-Collector/actions/workflows/tests.yml/badge.svg)](https://github.com/cloudandinfradev/Active-Directory-Collector/actions/workflows/tests.yml)
+
+## Info
+
+Collector has been tested against Windows Server 2019, Windows Server 2022 and Windows Server 2025 Domain Controllers
+
+Please note, this script has been written with the use of AI.
