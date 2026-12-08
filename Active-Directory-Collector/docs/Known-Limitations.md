@@ -2,7 +2,7 @@
 
 ## Scope
 
-- **Security checks are not in v1.** The Appendix D security checks of the plan (privileged
+- **Security checks are not in v1.** Security checks (privileged
   groups, Kerberos delegation, stale accounts, GPO security settings and similar) are out of
   scope for this version.
 - **Collection, not remediation.** The collector reports state. It never repairs, resyncs,
