@@ -9,7 +9,7 @@
 
 Import-Module (Join-Path -Path $PSScriptRoot -ChildPath 'Logging.psm1')
 
-$script:CollectorVersion = '2.1.0'
+$script:CollectorVersion = '1.0.0'
 
 # Collection status values (plan section 30, plus NotTested for areas skipped by parameter).
 $script:CollectionStatusValues = @('Success', 'NoData', 'Partial', 'AccessDenied', 'NotAvailable', 'Failed', 'NotApplicable', 'NotTested')

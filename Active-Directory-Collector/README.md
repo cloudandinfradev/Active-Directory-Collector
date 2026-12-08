@@ -178,7 +178,8 @@ hosts with WDAC or AppLocker script enforcement that trust your signing certific
 
 A test (`Tests\Bundle.Tests.ps1`) builds the bundle and runs it against the synthetic
 forest. It checks that the bundle gives the same exit code, files, record counts and
-statuses as the modular script. CI publishes the unsigned bundle as a build artifact.
+statuses as the modular script. CI publishes the bundle as a build artifact, and the
+**Release** workflow publishes it as a GitHub Release (see [docs/Releasing.md](docs/Releasing.md)).
 
 ## Tests
 

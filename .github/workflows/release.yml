@@ -1,0 +1,85 @@
+name: Release
+
+# Publishes a GitHub Release with the single-file script, its SHA-256 and the README.
+# See Active-Directory-Collector/docs/Releasing.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, for example 1.0.0 (must match $script:CollectorVersion in Modules/Core.psm1)'
+        required: true
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: version
+        run: |
+          $version = '${{ github.event.inputs.version }}'
+          if (-not $version) { $version = '${{ github.ref_name }}' }
+          $version = $version.Trim().TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw ('Version must look like 1.0.0, not ' + $version) }
+          $core = Get-Content -LiteralPath 'Active-Directory-Collector\Modules\Core.psm1' -Raw
+          if ($core -notmatch "\`$script:CollectorVersion = '([^']+)'") { throw 'CollectorVersion not found in Core.psm1' }
+          if ($Matches[1] -ne $version) { throw ('Release version ' + $version + ' does not match CollectorVersion ' + $Matches[1] + ' in Modules\Core.psm1. Update Core.psm1 first.') }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          Write-Host ('Releasing v' + $version)
+
+      - name: Install Pester 5
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
+          Install-Module -Name Pester -MinimumVersion 5.5.0 -MaximumVersion 5.99.99 -Force -SkipPublisherCheck -Scope CurrentUser
+
+      - name: Run Pester tests
+        run: .\Active-Directory-Collector\Tests\Invoke-Tests.ps1 -ResultPath "$env:RUNNER_TEMP\TestResults.xml"
+
+      - name: Build release files
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $out = Join-Path $env:RUNNER_TEMP 'release'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+
+          # Single-file script and its SHA-256.
+          .\Active-Directory-Collector\Build\Build-SingleScript.ps1 -OutputPath (Join-Path $out 'Start-ActiveDirectoryCollector.ps1') | Out-Null
+          Copy-Item -Path Active-Directory-Collector\README.md -Destination (Join-Path $out 'README.md')
+
+          $notes = @(
+            ('Active Directory Collector v' + $version + ': read-only Active Directory and DNS evidence collection for Windows PowerShell 5.1.')
+            ''
+            '**Download:** `Start-ActiveDirectoryCollector.ps1` (single file) and `README.md`. Check the file against `Start-ActiveDirectoryCollector.ps1.sha256.txt`.'
+            ''
+            'Run it on a Domain Controller from an elevated Windows PowerShell 5.1 prompt:'
+            ''
+            '```powershell'
+            'Unblock-File .\Start-ActiveDirectoryCollector.ps1'
+            '.\Start-ActiveDirectoryCollector.ps1 -OutputPath C:\ADC-Output'
+            '```'
+          )
+          Set-Content -Path (Join-Path $env:RUNNER_TEMP 'release-notes.md') -Value $notes -Encoding UTF8
+          Get-ChildItem -LiteralPath $out | Format-Table Name, Length -AutoSize | Out-String | Write-Host
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $tag = 'v' + $version
+          $out = Join-Path $env:RUNNER_TEMP 'release'
+          $files = @(Get-ChildItem -LiteralPath $out -File | ForEach-Object { $_.FullName })
+          gh release create $tag @files --target '${{ github.sha }}' --title ('Active Directory Collector ' + $tag) --notes-file (Join-Path $env:RUNNER_TEMP 'release-notes.md')
+          if ($LASTEXITCODE -ne 0) { throw ('gh release create failed with exit code ' + $LASTEXITCODE) }
+          Write-Host ('Release ' + $tag + ' published.')
