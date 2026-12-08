@@ -251,6 +251,9 @@ Describe 'nltest and trusts' {
         ((ConvertTo-RawEvidenceJson -InputObject @()) -replace '\s', '') | Should -Be '[]'
         $nested = (ConvertTo-RawEvidenceJson -InputObject ([ordered]@{ Outer = [pscustomobject]@{ Id = [guid]'11111111-2222-3333-4444-555555555555'; When = $null } }) | ConvertFrom-Json)
         $nested.Outer.Id | Should -Be '11111111-2222-3333-4444-555555555555'
+        # Objects inside arrays keep their properties (DFSR event properties were flattened to type names).
+        $events = (ConvertTo-RawEvidenceJson -InputObject ([ordered]@{ Events = @([pscustomobject]@{ Id = 4602; Properties = @([pscustomobject]@{ Value = 'SYSVOL Share' }) }) }) | ConvertFrom-Json)
+        @($events.Events)[0].Properties[0].Value | Should -Be 'SYSVOL Share'
     }
 
     It 'gives both ends of a trust the same relationship key' {

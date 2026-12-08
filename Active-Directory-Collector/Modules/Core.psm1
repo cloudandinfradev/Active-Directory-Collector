@@ -301,11 +301,10 @@ function ConvertTo-RawJsonValue {
         return $entry
     }
     if ($Value -is [System.Collections.IEnumerable]) {
+        # A collection does not use up a level: its items keep the depth of the collection,
+        # so objects inside arrays (event properties, DNS records) are not flattened early.
         $items = @()
-        foreach ($item in $Value) {
-            if ($Depth -le 0) { $items += (ConvertTo-FlatString -Value $item) }
-            else { $items += , (ConvertTo-RawJsonValue -Value $item -Name $Name -Depth ($Depth - 1)) }
-        }
+        foreach ($item in $Value) { $items += , (ConvertTo-RawJsonValue -Value $item -Name $Name -Depth $Depth) }
         return , $items
     }
     if ($Depth -le 0) { return (ConvertTo-FlatString -Value $Value) }
@@ -566,6 +565,8 @@ function ConvertTo-SidString {
     param([AllowNull()] $Bytes)
     if ($null -eq $Bytes) { return '' }
     if ($Bytes -is [string]) { return $Bytes }
+    # Get-ADTrust returns securityIdentifier as a SecurityIdentifier object, not bytes.
+    if ($Bytes -isnot [array] -and ([string]$Bytes) -match '^S-\d+-\d+') { return [string]$Bytes }
     $b = @($Bytes)
     if ($b.Count -lt 8) { return '' }
     $revision = [long]$b[0]
