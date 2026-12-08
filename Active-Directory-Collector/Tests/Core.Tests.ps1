@@ -229,3 +229,43 @@ Describe 'Export' {
         (Get-Content -LiteralPath ($archive.Path + '.sha256.txt')) | Should -Match ('^' + $archive.SHA256)
     }
 }
+
+Describe 'Console progress' {
+    BeforeEach {
+        Mock -ModuleName Logging -CommandName Write-Host -MockWith { }
+        Mock -ModuleName Logging -CommandName Write-Progress -MockWith { }
+    }
+
+    It 'shows the area number, a progress bar and a done line for each area' {
+        $context = New-TestContext
+        Invoke-CollectorSection -Context $context -Section 'Forests' -Module 'Test' -ScriptBlock { New-CollectorRecord -Context $context -Source 'Test' } -DisplayName 'Forest' -Index 2 -Total 5
+        Should -Invoke -ModuleName Logging -CommandName Write-Progress -Times 1 -Exactly -Scope It -ParameterFilter { $Id -eq 1 -and -not $Completed -and $Status -eq 'Area 2 of 5: Forest' }
+        Should -Invoke -ModuleName Logging -CommandName Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { [string]$Object -like '*`[2/5`] Forest...' }
+        Should -Invoke -ModuleName Logging -CommandName Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { [string]$Object -like '*done: 1 row(s), Success,*' }
+    }
+
+    It 'shows which DC an area is working on' {
+        $context = New-TestContext
+        Write-CollectorItemProgress -Context $context -Activity 'Running dcdiag' -Item 'dc01.example.local' -Index 1 -Total 2
+        Should -Invoke -ModuleName Logging -CommandName Write-Progress -Times 1 -Exactly -Scope It -ParameterFilter { $Id -eq 2 -and $Activity -eq 'Running dcdiag' -and $Status -eq 'dc01.example.local (1 of 2)' }
+        Should -Invoke -ModuleName Logging -CommandName Write-Host -Times 1 -Exactly -Scope It -ParameterFilter { [string]$Object -like '*Running dcdiag: dc01.example.local (1 of 2)' }
+    }
+
+    It 'stays silent with -Quiet' {
+        $context = New-TestContext -Options @{ Quiet = $true }
+        Invoke-CollectorSection -Context $context -Section 'Forests' -Module 'Test' -ScriptBlock { New-CollectorRecord -Context $context -Source 'Test' } -DisplayName 'Forest' -Index 1 -Total 5
+        Write-CollectorItemProgress -Context $context -Activity 'Running dcdiag' -Item 'dc01.example.local' -Index 1 -Total 2
+        Write-CollectorStatus -Context $context -Message 'hello'
+        Should -Invoke -ModuleName Logging -CommandName Write-Host -Times 0 -Exactly -Scope It
+        Should -Invoke -ModuleName Logging -CommandName Write-Progress -Times 0 -Exactly -Scope It -ParameterFilter { -not $Completed }
+    }
+
+    It 'shows a heartbeat while a native tool runs and clears it afterwards' {
+        $ping = Join-Path -Path $env:SystemRoot -ChildPath 'System32\PING.EXE'
+        $result = Invoke-NativeProcess -FilePath $ping -Arguments @('-n', '4', '127.0.0.1') -TimeoutSeconds 60
+        $result.ExitCode | Should -Be 0
+        $result.TimedOut | Should -BeFalse
+        Should -Invoke -ModuleName Logging -CommandName Write-Progress -Scope It -ParameterFilter { $Id -eq 3 -and -not $Completed -and $Activity -eq 'Running PING.EXE' -and $Status -like '*s elapsed*' }
+        Should -Invoke -ModuleName Logging -CommandName Write-Progress -Times 1 -Exactly -Scope It -ParameterFilter { $Id -eq 3 -and $Completed }
+    }
+}

@@ -97,6 +97,12 @@ The collector never changes the execution policy.
 | `-IncludeDcdiagDns` | off | Add the slow dcdiag DNS test (`/test:DNS /DnsBasic`). |
 | `-ThrottleLimit` | 8 | Parallelism for TCP port probes. |
 | `-TimeoutSeconds` | 60 | Timeout for remote CIM, LDAP searches and most native tools. |
+| `-Quiet` | off | Hide the console progress lines and progress bars (logs and evidence are unchanged). |
+
+While it runs, the collector prints a timestamped line for each step: pre-flight checks, each
+collection area (`[n/23]`) with its row count, status and duration, and each DC it is working
+on. A progress bar shows the overall area, the current DC and how long a native tool such as
+dcdiag or repadmin has been running. dcdiag is the slowest step, typically a few minutes per DC.
 
 ### Exit codes
 

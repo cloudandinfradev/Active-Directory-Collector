@@ -97,7 +97,11 @@ function Get-DcdiagSummary {
     $english = [bool]$Context.Capabilities.EnglishUI
     $first = $true
 
-    foreach ($dc in $dcs) {
+    $progressItems = @($dcs)
+    $progressIndex = 0
+    foreach ($dc in $progressItems) {
+        $progressIndex++
+        Write-CollectorItemProgress -Context $Context -Activity 'Running dcdiag' -Item $dc.HostName -Index $progressIndex -Total $progressItems.Count
         $mechanism = 'Unknown'
         if ($Context.Environment.SysvolMechanism.ContainsKey($dc.Domain)) { $mechanism = [string]$Context.Environment.SysvolMechanism[$dc.Domain] }
         $tests = Get-DcdiagTestList -SysvolMechanism $mechanism -IncludeFsmoCheck:$first -IncludeDns:$includeDns

@@ -65,6 +65,7 @@ function New-CollectorContext {
         TimeoutSeconds   = 60
         ValidateOnly     = $false
         NonInteractive   = $false
+        Quiet            = $false
     }
     foreach ($key in @($Options.Keys)) { $defaults[$key] = $Options[$key] }
 
@@ -746,10 +747,19 @@ function Invoke-CollectorSection {
         [Parameter(Mandatory = $true)] [hashtable]$Context,
         [Parameter(Mandatory = $true)] [string]$Section,
         [Parameter(Mandatory = $true)] [string]$Module,
-        [Parameter(Mandatory = $true)] [scriptblock]$ScriptBlock
+        [Parameter(Mandatory = $true)] [scriptblock]$ScriptBlock,
+        [string]$DisplayName = '',
+        [int]$Index = 0,
+        [int]$Total = 0
     )
 
     $started = (Get-Date).ToUniversalTime()
+    $label = $DisplayName
+    if (-not $label) { $label = $Section }
+    if ($Total -gt 0) {
+        Write-CollectorSectionProgress -Context $Context -Name $label -Index $Index -Total $Total
+        Write-CollectorStatus -Context $Context -Message ('[' + $Index + '/' + $Total + '] ' + $label + '...')
+    }
     Write-CollectorLog -Context $Context -Level INFO -Module $Module -Message ('Starting ' + $Section)
     $status = 'Success'
     try {
@@ -762,6 +772,14 @@ function Invoke-CollectorSection {
         $status = Get-ErrorCollectionStatus -ErrorRecord $_
         Add-CollectionIssue -Context $Context -Module $Module -Operation $Section -Severity Error -CollectionStatus $status -Message ('Collection of ' + $Section + ' did not complete') -ErrorRecord $_
         $Context.Data[$Section] = @(New-CollectorRecord -Context $Context -Source $Module -CollectionStatus $status -Detail (Get-ErrorSummary -ErrorRecord $_))
+    }
+    Complete-CollectorProgress
+    if ($Total -gt 0) {
+        $seconds = [Math]::Round(((Get-Date).ToUniversalTime() - $started).TotalSeconds)
+        $count = @($Context.Data[$Section]).Count
+        $kind = 'Done'
+        if ($status -ne 'Success' -and $status -ne 'NoData' -and $status -ne 'NotApplicable') { $kind = 'Warn' }
+        Write-CollectorStatus -Context $Context -Kind $kind -Message ('done: ' + $count + ' row(s), ' + $status + ', ' + $seconds + 's')
     }
     $Context.SectionInfo[$Section] = [ordered]@{
         Section     = $Section

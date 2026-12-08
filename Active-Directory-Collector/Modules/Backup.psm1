@@ -227,7 +227,11 @@ function Get-WindowsServerBackupEvents {
     param([Parameter(Mandatory = $true)] [hashtable]$Context)
 
     $since = (Get-Date).AddDays(-30)
-    foreach ($dc in @(Get-InScopeDomainControllers -Context $Context)) {
+    $progressItems = @(@(Get-InScopeDomainControllers -Context $Context))
+    $progressIndex = 0
+    foreach ($dc in $progressItems) {
+        $progressIndex++
+        Write-CollectorItemProgress -Context $Context -Activity 'Reading backup event log' -Item $dc.HostName -Index $progressIndex -Total $progressItems.Count
         $data = [ordered]@{ RecordType = 'WindowsServerBackupEvents'; ComputerName = $dc.HostName; HealthStatus = 'NotAssessed' }
         try {
             $events = @(Get-WinEvent -ComputerName $dc.HostName -FilterHashtable @{ LogName = 'Microsoft-Windows-Backup'; StartTime = $since } -MaxEvents 500 -ErrorAction Stop)

@@ -46,6 +46,9 @@
 .PARAMETER TimeoutSeconds
     Timeout for remote CIM operations, LDAP searches and most native tools.
 
+.PARAMETER Quiet
+    Hides the console progress lines and progress bars. The log and evidence files are unchanged.
+
 .EXAMPLE
     .\Start-ActiveDirectoryCollector.ps1
 
@@ -69,8 +72,17 @@ param(
     [switch]$SkipRemoteCim,
     [switch]$IncludeDcdiagDns,
     [ValidateRange(1, 64)] [int]$ThrottleLimit = 8,
-    [ValidateRange(5, 3600)] [int]$TimeoutSeconds = 60
+    [ValidateRange(5, 3600)] [int]$TimeoutSeconds = 60,
+    [switch]$Quiet
 )
+
+# Show something straight away: loading the modules and the pre-flight checks can take a
+# little while before the first result appears.
+if (-not $Quiet) {
+    Write-Host ''
+    Write-Host 'Active Directory Collector (read-only)' -ForegroundColor Cyan
+    Write-Host ('[' + (Get-Date).ToString('HH:mm:ss') + '] Starting: loading collector modules...') -ForegroundColor Cyan
+}
 
 # region ModuleImport (Build\Build-SingleScript.ps1 replaces this region with the bundled modules)
 $modulePath = Join-Path -Path $PSScriptRoot -ChildPath 'Modules'
@@ -114,32 +126,40 @@ function Write-PreFlightSummary {
 }
 
 function Invoke-CollectionSections {
-    <# .SYNOPSIS Runs every collection area in order, each inside its own error boundary. #>
+    <# .SYNOPSIS Runs every collection area in order, each inside its own error boundary, showing progress. #>
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)] [hashtable]$Context)
-    Invoke-CollectorSection -Context $Context -Section 'Forests' -Module 'ForestDomain' -ScriptBlock { Get-ForestInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'Domains' -Module 'ForestDomain' -ScriptBlock { Get-DomainInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'Suffixes' -Module 'ForestDomain' -ScriptBlock { Get-SuffixInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'RecycleBin' -Module 'ForestDomain' -ScriptBlock { Get-RecycleBinState -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'Tombstone' -Module 'ForestDomain' -ScriptBlock { Get-TombstoneConfiguration -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'DomainControllers' -Module 'DomainControllers' -ScriptBlock { Get-DomainControllerInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'FSMORoles' -Module 'FSMO' -ScriptBlock { Get-FsmoRoleHolders -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'Trusts' -Module 'Trusts' -ScriptBlock { Get-TrustInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'Sites' -Module 'SitesSubnets' -ScriptBlock { Get-SiteInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'Subnets' -Module 'SitesSubnets' -ScriptBlock { Get-SubnetInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'SiteLinks' -Module 'SitesSubnets' -ScriptBlock { Get-SiteLinkInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'Sysvol' -Module 'SysvolTime' -ScriptBlock { Get-SysvolReplicationState -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'Replication' -Module 'Replication' -ScriptBlock { Get-ReplicationInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'DCDiag' -Module 'Diagnostics' -ScriptBlock { Get-DcdiagSummary -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'BackupMetadata' -Module 'Backup' -ScriptBlock { Get-BackupMetadata -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'TimeConfig' -Module 'SysvolTime' -ScriptBlock { Get-TimeConfiguration -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'DCDnsClient' -Module 'DNS' -ScriptBlock { Get-DcDnsClientSettings -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'DNSServers' -Module 'DNS' -ScriptBlock { Get-DnsServerInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'DNSForwarders' -Module 'DNS' -ScriptBlock { Get-DnsForwarderInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'DNSZones' -Module 'DNS' -ScriptBlock { Get-DnsZoneInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'ConditionalFwds' -Module 'DNS' -ScriptBlock { Get-ConditionalForwarderInventory -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'DCLocatorChecks' -Module 'DNS' -ScriptBlock { Get-DcLocatorChecks -Context $Context }
-    Invoke-CollectorSection -Context $Context -Section 'PortChecks' -Module 'DomainControllers' -ScriptBlock { Test-DomainControllerPorts -Context $Context }
+    $sections = @(
+        @{ Section = 'Forests'; Module = 'ForestDomain'; Name = 'Forest'; Script = { Get-ForestInventory -Context $Context } }
+        @{ Section = 'Domains'; Module = 'ForestDomain'; Name = 'Domains and password policy'; Script = { Get-DomainInventory -Context $Context } }
+        @{ Section = 'Suffixes'; Module = 'ForestDomain'; Name = 'UPN and SPN suffixes'; Script = { Get-SuffixInventory -Context $Context } }
+        @{ Section = 'RecycleBin'; Module = 'ForestDomain'; Name = 'Recycle Bin and optional features'; Script = { Get-RecycleBinState -Context $Context } }
+        @{ Section = 'Tombstone'; Module = 'ForestDomain'; Name = 'Tombstone lifetime'; Script = { Get-TombstoneConfiguration -Context $Context } }
+        @{ Section = 'DomainControllers'; Module = 'DomainControllers'; Name = 'Domain Controllers (OS, services, shares)'; Script = { Get-DomainControllerInventory -Context $Context } }
+        @{ Section = 'FSMORoles'; Module = 'FSMO'; Name = 'FSMO role holders'; Script = { Get-FsmoRoleHolders -Context $Context } }
+        @{ Section = 'Trusts'; Module = 'Trusts'; Name = 'Trusts and secure channels'; Script = { Get-TrustInventory -Context $Context } }
+        @{ Section = 'Sites'; Module = 'SitesSubnets'; Name = 'Sites'; Script = { Get-SiteInventory -Context $Context } }
+        @{ Section = 'Subnets'; Module = 'SitesSubnets'; Name = 'Subnets'; Script = { Get-SubnetInventory -Context $Context } }
+        @{ Section = 'SiteLinks'; Module = 'SitesSubnets'; Name = 'Site links'; Script = { Get-SiteLinkInventory -Context $Context } }
+        @{ Section = 'Sysvol'; Module = 'SysvolTime'; Name = 'SYSVOL replication (FRS or DFSR)'; Script = { Get-SysvolReplicationState -Context $Context } }
+        @{ Section = 'Replication'; Module = 'Replication'; Name = 'AD replication (repadmin)'; Script = { Get-ReplicationInventory -Context $Context } }
+        @{ Section = 'DCDiag'; Module = 'Diagnostics'; Name = 'dcdiag (the longest step: a few minutes per DC)'; Script = { Get-DcdiagSummary -Context $Context } }
+        @{ Section = 'BackupMetadata'; Module = 'Backup'; Name = 'Backup metadata'; Script = { Get-BackupMetadata -Context $Context } }
+        @{ Section = 'TimeConfig'; Module = 'SysvolTime'; Name = 'Time configuration'; Script = { Get-TimeConfiguration -Context $Context } }
+        @{ Section = 'DCDnsClient'; Module = 'DNS'; Name = 'DC DNS client settings'; Script = { Get-DcDnsClientSettings -Context $Context } }
+        @{ Section = 'DNSServers'; Module = 'DNS'; Name = 'DNS servers'; Script = { Get-DnsServerInventory -Context $Context } }
+        @{ Section = 'DNSForwarders'; Module = 'DNS'; Name = 'DNS forwarders'; Script = { Get-DnsForwarderInventory -Context $Context } }
+        @{ Section = 'DNSZones'; Module = 'DNS'; Name = 'DNS zones'; Script = { Get-DnsZoneInventory -Context $Context } }
+        @{ Section = 'ConditionalFwds'; Module = 'DNS'; Name = 'Conditional forwarders'; Script = { Get-ConditionalForwarderInventory -Context $Context } }
+        @{ Section = 'DCLocatorChecks'; Module = 'DNS'; Name = 'DC locator SRV records'; Script = { Get-DcLocatorChecks -Context $Context } }
+        @{ Section = 'PortChecks'; Module = 'DomainControllers'; Name = 'DC ports and LDAPS certificates'; Script = { Test-DomainControllerPorts -Context $Context } }
+    )
+    $index = 0
+    foreach ($s in $sections) {
+        $index++
+        Invoke-CollectorSection -Context $Context -Section $s.Section -Module $s.Module -ScriptBlock $s.Script -DisplayName $s.Name -Index $index -Total $sections.Count
+    }
+    Complete-CollectorProgress -All
 }
 
 function Get-CompletionExitCode {
@@ -164,11 +184,14 @@ try {
         IncludeDcdiagDns = [bool]$IncludeDcdiagDns
         ThrottleLimit    = $ThrottleLimit
         TimeoutSeconds   = $TimeoutSeconds
+        Quiet            = [bool]$Quiet
     }
     $context = New-CollectorContext -OutputRoot $resolvedOutput -Options $options
     Write-CollectorLog -Context $context -Level INFO -Module 'Collector' -Message ('Collector version ' + $context.CollectorVersion + ' started (collection ' + $context.CollectionId + ')')
 
+    Write-CollectorStatus -Context $context -Message 'Running pre-flight checks (modules, AD connectivity, DC reachability). This can take a minute...'
     $preflight = Invoke-PreFlight -Context $context
+    Complete-CollectorProgress -All
     Write-PreFlightSummary -Context $context
 
     if (-not $preflight.Passed) {
@@ -201,7 +224,10 @@ try {
     }
 
     Write-CollectorLog -Context $context -Level INFO -Module 'Collector' -Message 'Collection confirmed; starting discovery'
+    $collectionStarted = Get-Date
+    Write-CollectorStatus -Context $context -Message ('Collecting ' + @($context.Environment.DomainControllers).Count + ' DC(s). Progress is shown below; the dcdiag step is the slowest.')
     Invoke-CollectionSections -Context $context
+    Write-CollectorStatus -Context $context -Message ('Collection finished in ' + [Math]::Round(((Get-Date) - $collectionStarted).TotalMinutes, 1) + ' minute(s). Writing evidence files...')
     Close-DcCimSessions -Context $context
 
     $exitCode = Get-CompletionExitCode -Context $context
@@ -210,6 +236,7 @@ try {
     Write-Host ('Evidence written to: ' + $context.OutputFolder)
     Write-Host ('Manifest:            ' + $manifest)
     try {
+        Write-CollectorStatus -Context $context -Message 'Compressing the evidence folder...'
         $archive = New-EvidenceArchive -Context $context
         Write-Host ('Archive:             ' + $archive.Path)
         Write-Host ('Archive SHA-256:     ' + $archive.SHA256)

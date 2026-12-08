@@ -168,7 +168,11 @@ function Get-SysvolReplicationState {
                 HealthStatus            = $health
             }) -Detail ($details -join '; ')
 
-        foreach ($dc in @(Get-InScopeDomainControllers -Context $Context -Domain $domainName)) {
+        $progressItems = @(@(Get-InScopeDomainControllers -Context $Context -Domain $domainName))
+        $progressIndex = 0
+        foreach ($dc in $progressItems) {
+            $progressIndex++
+            Write-CollectorItemProgress -Context $Context -Activity 'Checking SYSVOL' -Item $dc.HostName -Index $progressIndex -Total $progressItems.Count
             Get-DcSysvolState -Context $Context -DomainController $dc -Mechanism $mechanism
         }
     }
@@ -360,7 +364,11 @@ function Get-TimeConfiguration {
         if ($null -ne $candidate) { $rootPdc = $candidate.HostName }
     }
 
-    foreach ($dc in @(Get-InScopeDomainControllers -Context $Context)) {
+    $progressItems = @(@(Get-InScopeDomainControllers -Context $Context))
+    $progressIndex = 0
+    foreach ($dc in $progressItems) {
+        $progressIndex++
+        Write-CollectorItemProgress -Context $Context -Activity 'Reading time configuration' -Item $dc.HostName -Index $progressIndex -Total $progressItems.Count
         $details = @()
         $status = 'Success'
         $source = ''

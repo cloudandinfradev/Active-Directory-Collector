@@ -401,7 +401,11 @@ function Test-DcReachability {
 
     $timeout = [int](Get-OptionValue -Context $Context -Name 'TimeoutSeconds' -Default 60)
     $okCount = 0
-    foreach ($dc in $dcs) {
+    $progressItems = @($dcs)
+    $progressIndex = 0
+    foreach ($dc in $progressItems) {
+        $progressIndex++
+        Write-CollectorItemProgress -Context $Context -Activity 'Checking DC reachability (CIM)' -Item $dc.HostName -Index $progressIndex -Total $progressItems.Count
         $session = New-DcCimSession -ComputerName $dc.HostName -TimeoutSeconds $timeout
         $Context.CimSessions[$dc.HostName] = $session
         $dc.CimStatus = $session.Status
@@ -464,10 +468,21 @@ function Invoke-PreFlight {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)] [hashtable]$Context)
 
+    Write-CollectorStatus -Context $Context -Kind Detail -Message 'Checking the execution environment (PowerShell, elevation, language mode)...'
     $ok = Test-ExecutionEnvironment -Context $Context
-    if ($ok) { $ok = (Test-RequiredComponents -Context $Context) -and $ok }
-    if ($ok) { $ok = (Test-AdConnectivity -Context $Context) -and $ok }
-    if ($ok) { Test-DcReachability -Context $Context }
+    if ($ok) {
+        Write-CollectorStatus -Context $Context -Kind Detail -Message 'Loading the ActiveDirectory and DnsServer modules and checking native tools...'
+        $ok = (Test-RequiredComponents -Context $Context) -and $ok
+    }
+    if ($ok) {
+        Write-CollectorStatus -Context $Context -Kind Detail -Message 'Connecting to Active Directory and discovering domains and DCs...'
+        $ok = (Test-AdConnectivity -Context $Context) -and $ok
+    }
+    if ($ok) {
+        Write-CollectorStatus -Context $Context -Kind Detail -Message 'Checking that each DC can be reached...'
+        Test-DcReachability -Context $Context
+    }
+    Write-CollectorStatus -Context $Context -Kind Detail -Message 'Checking the output folder...'
     $outputOk = Test-OutputLocation -Context $Context
     $ok = $ok -and $outputOk
 

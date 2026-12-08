@@ -173,11 +173,23 @@ function Invoke-NativeProcess {
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
         $timedOut = $false
-        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
-            $timedOut = $true
-            # Only the collector's own child process is ever ended here.
-            try { $process.Kill() } catch { }
+        # Wait in one-second steps so a heartbeat (tool, arguments, elapsed time) shows
+        # while long tools such as dcdiag or repadmin run.
+        $toolName = Split-Path -Path $FilePath -Leaf
+        $argumentText = (@($Arguments) -join ' ')
+        if ($argumentText.Length -gt 80) { $argumentText = $argumentText.Substring(0, 77) + '...' }
+        $waitStarted = Get-Date
+        while (-not $process.WaitForExit(1000)) {
+            $elapsed = [int]((Get-Date) - $waitStarted).TotalSeconds
+            if ($elapsed -ge $TimeoutSeconds) {
+                $timedOut = $true
+                # Only the collector's own child process is ever ended here.
+                try { $process.Kill() } catch { }
+                break
+            }
+            Write-CollectorToolProgress -Tool $toolName -Target $argumentText -ElapsedSeconds $elapsed -TimeoutSeconds $TimeoutSeconds
         }
+        Write-CollectorToolProgress -Tool $toolName -Completed
         $process.WaitForExit()
         $stdout = [string]$stdoutTask.Result
         $stderr = [string]$stderrTask.Result

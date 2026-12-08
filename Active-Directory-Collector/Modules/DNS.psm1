@@ -318,6 +318,7 @@ function Get-DnsServerSnapshot {
         [Parameter(Mandatory = $true)] $Target
     )
     $server = [string]$Target.Name
+    Write-CollectorItemProgress -Context $Context -Activity 'Reading DNS server' -Item $server
     $errors = @()
     $status = 'Failed'
 
