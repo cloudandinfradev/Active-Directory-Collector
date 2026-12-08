@@ -106,6 +106,17 @@ Describe 'Full collection against the synthetic forest' {
         Should -Invoke -ModuleName NativeTools -CommandName Invoke-NativeProcess -Times 0 -Exactly -ParameterFilter { (@($Arguments) -join ' ') -match '/sc_verify|/sc_reset|/verify' } -Scope Describe
     }
 
+    It 'names the trust category and reports external trusts as non-transitive' {
+        $trusts = Import-EvidenceCsv '07-Trusts-Full.csv'
+        $partner = $trusts | Where-Object { $_.TargetDomain -eq 'partner.example' }
+        $partner.TrustCategory | Should -Be 'External'
+        $partner.Transitive | Should -Be 'False'
+        $child = $trusts | Where-Object { $_.TargetDomain -eq 'child.example.local' }
+        $child.TrustCategory | Should -Be 'ParentChild'
+        $child.Transitive | Should -Be 'True'
+        ($trusts | Where-Object { $_.SourceDomain -eq 'child.example.local' }).TrustCategory | Should -Be 'ParentChild'
+    }
+
     It 'reports trust source domains as DNS names even though Get-ADTrust returns a DN' {
         $trusts = Import-EvidenceCsv '07-Trusts-Full.csv'
         @($trusts | Where-Object { $_.SourceDomain -match '^DC=' -or $_.RelationshipKey -match 'dc=' }).Count | Should -Be 0

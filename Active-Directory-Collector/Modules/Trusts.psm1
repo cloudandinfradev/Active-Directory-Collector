@@ -112,6 +112,63 @@ function Get-TrustRc4Indicator {
     'Likely'
 }
 
+function Get-TrustCategory {
+    <#
+    .SYNOPSIS
+        Names the kind of trust: ParentChild, TreeRoot, Shortcut, Forest, External, Realm or
+        Unknown. Get-ADTrust only reports TrustType (Uplevel, Downlevel, MIT), which does not
+        tell a forest trust from an external one.
+    .DESCRIPTION
+        Realm: trustType MIT (3). Within the forest (WITHIN_FOREST or IntraForest):
+        TreeRoot when IsTreeRoot is set, ParentChild when one DNS name is a child of the
+        other, otherwise Shortcut. Outside the forest: Forest when FOREST_TRANSITIVE or
+        ForestTransitive is set, otherwise External for Windows trusts (Uplevel or Downlevel).
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowNull()] $TrustType,
+        [AllowNull()] $TrustAttributes,
+        [AllowNull()] $IntraForest,
+        [AllowNull()] $ForestTransitive,
+        [AllowNull()] $IsTreeRoot,
+        [string]$SourceDomain,
+        [string]$TargetDomain
+    )
+    $typeNumber = ConvertTo-EnumNumber -Value $TrustType
+    $typeName = [string]$TrustType
+    $attributes = [long]0
+    if ($null -ne $TrustAttributes -and [string]$TrustAttributes -ne '') { $attributes = [long]$TrustAttributes }
+
+    if ($typeNumber -eq 3 -or $typeName -eq 'MIT' -or $typeName -eq 'Kerberos') { return 'Realm' }
+
+    $withinForest = ($IntraForest -eq $true -or [string]$IntraForest -eq 'True' -or ($attributes -band 0x20) -ne 0)
+    if ($withinForest) {
+        if ($IsTreeRoot -eq $true -or [string]$IsTreeRoot -eq 'True') { return 'TreeRoot' }
+        $source = ([string]$SourceDomain).ToLowerInvariant().TrimEnd('.')
+        $target = ([string]$TargetDomain).ToLowerInvariant().TrimEnd('.')
+        if ($source -and $target -and ($source.EndsWith('.' + $target) -or $target.EndsWith('.' + $source))) { return 'ParentChild' }
+        return 'Shortcut'
+    }
+
+    if ($ForestTransitive -eq $true -or [string]$ForestTransitive -eq 'True' -or ($attributes -band 0x8) -ne 0) { return 'Forest' }
+    if ($typeNumber -eq 1 -or $typeNumber -eq 2 -or $typeName -eq 'Uplevel' -or $typeName -eq 'Downlevel') { return 'External' }
+    'Unknown'
+}
+
+function Get-TrustTransitivity {
+    <#
+    .SYNOPSIS
+        Returns whether a trust is transitive. External trusts never are, whatever the
+        NON_TRANSITIVE bit says. Other kinds are transitive unless NON_TRANSITIVE is set.
+    #>
+    [CmdletBinding()]
+    param([string]$TrustCategory, [AllowNull()] $DisallowTransivity, [AllowNull()] $TrustAttributes)
+    if ($TrustCategory -eq 'External') { return $false }
+    if ($DisallowTransivity -eq $true -or [string]$DisallowTransivity -eq 'True') { return $false }
+    if ($null -ne $TrustAttributes -and [string]$TrustAttributes -ne '' -and ([long]$TrustAttributes -band 0x1) -ne 0) { return $false }
+    $true
+}
+
 function Get-TrustRelationshipKey {
     <# .SYNOPSIS Returns a key shared by both ends of the same trust (sorted lower-case pair). #>
     [CmdletBinding()]
@@ -247,6 +304,7 @@ function Get-TrustInventory {
             if ($source -match '^\s*DC=') { $source = ConvertTo-DomainNameFromDN -DistinguishedName $source }
             if (-not $source) { $source = $domainName }
             $sid = Get-PropertyValue -InputObject $trust -Name 'securityIdentifier'
+            $category = Get-TrustCategory -TrustType $typeValue -TrustAttributes $attributes -IntraForest (Get-PropertyValue -InputObject $trust -Name 'IntraForest') -ForestTransitive (Get-PropertyValue -InputObject $trust -Name 'ForestTransitive') -IsTreeRoot (Get-PropertyValue -InputObject $trust -Name 'IsTreeRoot') -SourceDomain $source -TargetDomain $target
             $rc4 = Get-TrustRc4Indicator -SupportedEncryptionTypes $encTypes -TrustAttributes $attributes -UsesAesKeys $usesAes
 
             # Secure channel status: only for trusts where this domain trusts the target
@@ -281,7 +339,8 @@ function Get-TrustInventory {
                 TrustDirectionRaw             = (ConvertTo-EnumNumber -Value $directionValue)
                 TrustType                     = $trustType
                 TrustTypeRaw                  = (ConvertTo-EnumNumber -Value $typeValue)
-                Transitive                    = (-not [bool](Get-PropertyValue -InputObject $trust -Name 'DisallowTransivity'))
+                TrustCategory                 = $category
+                Transitive                    = (Get-TrustTransitivity -TrustCategory $category -DisallowTransivity (Get-PropertyValue -InputObject $trust -Name 'DisallowTransivity') -TrustAttributes $attributes)
                 DisallowTransivity            = (Get-PropertyValue -InputObject $trust -Name 'DisallowTransivity')
                 ForestTransitive              = (Get-PropertyValue -InputObject $trust -Name 'ForestTransitive')
                 IntraForest                   = (Get-PropertyValue -InputObject $trust -Name 'IntraForest')
@@ -315,4 +374,4 @@ function Get-TrustInventory {
 }
 
 Export-ModuleMember -Function ConvertFrom-FlagValue, ConvertTo-EnumNumber, ConvertFrom-TrustAttributes, ConvertFrom-SupportedEncryptionTypes, Get-TrustRc4Indicator,
-Get-TrustRelationshipKey, ConvertFrom-NltestScQuery, Invoke-TrustSecureChannelQuery, Get-TrustInventory
+Get-TrustCategory, Get-TrustTransitivity, Get-TrustRelationshipKey, ConvertFrom-NltestScQuery, Invoke-TrustSecureChannelQuery, Get-TrustInventory

@@ -207,6 +207,30 @@ Describe 'nltest and trusts' {
         Get-TrustRc4Indicator -SupportedEncryptionTypes $null -TrustAttributes 0 -UsesAesKeys $true | Should -Be 'False'
     }
 
+    It 'names the trust category from the trust type and attributes' {
+        # Lab values: a forest trust (0x8), an external trust (0 on the trusted end, 0x4 on the trusting end).
+        Get-TrustCategory -TrustType 'Uplevel' -TrustAttributes 8 -IntraForest $false -ForestTransitive $true -IsTreeRoot $false -SourceDomain 'contoso1.local' -TargetDomain 'contoso2.local' | Should -Be 'Forest'
+        Get-TrustCategory -TrustType 'Uplevel' -TrustAttributes 0 -IntraForest $false -ForestTransitive $false -IsTreeRoot $false -SourceDomain 'contoso2.local' -TargetDomain 'contoso3.local' | Should -Be 'External'
+        Get-TrustCategory -TrustType 2 -TrustAttributes 4 -IntraForest $false -ForestTransitive $false -IsTreeRoot $false -SourceDomain 'contoso3.local' -TargetDomain 'contoso2.local' | Should -Be 'External'
+        Get-TrustCategory -TrustType 'Downlevel' -TrustAttributes 0 -SourceDomain 'example.local' -TargetDomain 'NT4DOM' | Should -Be 'External'
+        Get-TrustCategory -TrustType 'Uplevel' -TrustAttributes 0x20 -IntraForest $true -SourceDomain 'example.local' -TargetDomain 'child.example.local' | Should -Be 'ParentChild'
+        Get-TrustCategory -TrustType 'Uplevel' -TrustAttributes 0x20 -IntraForest $true -SourceDomain 'child.example.local' -TargetDomain 'example.local.' | Should -Be 'ParentChild'
+        Get-TrustCategory -TrustType 'Uplevel' -TrustAttributes 0x20 -IntraForest $true -IsTreeRoot $true -SourceDomain 'example.local' -TargetDomain 'other.example' | Should -Be 'TreeRoot'
+        Get-TrustCategory -TrustType 'Uplevel' -TrustAttributes 0x20 -IntraForest $true -SourceDomain 'a.example.local' -TargetDomain 'b.example.local' | Should -Be 'Shortcut'
+        Get-TrustCategory -TrustType 'MIT' -TrustAttributes 0 -SourceDomain 'example.local' -TargetDomain 'REALM.EXAMPLE' | Should -Be 'Realm'
+        Get-TrustCategory -TrustType 4 -TrustAttributes 0 -SourceDomain 'example.local' -TargetDomain 'dce.example' | Should -Be 'Unknown'
+    }
+
+    It 'never reports an external trust as transitive' {
+        Get-TrustTransitivity -TrustCategory 'External' -DisallowTransivity $false -TrustAttributes 0 | Should -BeFalse
+        Get-TrustTransitivity -TrustCategory 'Forest' -DisallowTransivity $false -TrustAttributes 8 | Should -BeTrue
+        Get-TrustTransitivity -TrustCategory 'ParentChild' -DisallowTransivity $false -TrustAttributes 0x20 | Should -BeTrue
+        Get-TrustTransitivity -TrustCategory 'Shortcut' -DisallowTransivity $false -TrustAttributes 0x20 | Should -BeTrue
+        Get-TrustTransitivity -TrustCategory 'Realm' -DisallowTransivity $false -TrustAttributes 0 | Should -BeTrue
+        Get-TrustTransitivity -TrustCategory 'Realm' -DisallowTransivity $true -TrustAttributes 1 | Should -BeFalse
+        Get-TrustTransitivity -TrustCategory 'Unknown' -DisallowTransivity $null -TrustAttributes 1 | Should -BeFalse
+    }
+
     It 'gives both ends of a trust the same relationship key' {
         Get-TrustRelationshipKey -Source 'Example.local' -Target 'partner.example.' | Should -Be (Get-TrustRelationshipKey -Source 'partner.example' -Target 'example.local')
     }
