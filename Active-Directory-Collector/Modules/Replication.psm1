@@ -175,6 +175,7 @@ function Get-ReplicationInventory {
             $metadata = @(Get-ADReplicationPartnerMetadata -Target $dc.HostName -PartnerType Inbound -Partition '*' -ErrorAction Stop)
             $failures = @()
             try { $failures = @(Get-ADReplicationFailure -Target $dc.HostName -ErrorAction Stop) } catch { }
+            Add-RawJsonEvidence -Context $Context -RelativePath ('ReplPartners\' + $dc.HostName + '.json') -InputObject ([ordered]@{ PartnerMetadata = $metadata; Failures = $failures }) -Source ('Get-ADReplicationPartnerMetadata -Target ' + $dc.HostName + ' -PartnerType Inbound -Partition *; Get-ADReplicationFailure') -Module 'Replication'
             foreach ($m in $metadata) {
                 $partnerDN = [string](Get-PropertyValue -InputObject $m -Name 'Partner')
                 $sourceShort = (Get-RdnValue -DistinguishedName $partnerDN -Index 1).ToUpperInvariant()

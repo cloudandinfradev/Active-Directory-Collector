@@ -70,6 +70,8 @@ function Get-ForestInventory {
     $details = @()
     $status = 'Success'
     $forestBehavior = $null
+    $partitions = $null
+    $schema = $null
     try {
         $partitions = Get-ADObject -Identity ('CN=Partitions,' + $environment.ConfigurationNC) -Properties 'msDS-Behavior-Version' -Server $server -ErrorAction Stop
         $forestBehavior = Get-PropertyValue -InputObject $partitions -Name 'msDS-Behavior-Version'
@@ -106,6 +108,7 @@ function Get-ForestInventory {
         DomainsInScope        = @($environment.Domains)
     }
     New-CollectorRecord -Context $Context -Source 'Get-ADForest; Get-ADObject (CN=Partitions, schema objectVersion)' -CollectionStatus $status -Domain $environment.ForestRootDomain -SourceServer $server -Data $data -Detail ($details -join '; ')
+    Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADForest.json' -InputObject ([ordered]@{ Forest = $forest; Partitions = $partitions; Schema = $schema }) -Source ('Get-ADForest; Get-ADObject (CN=Partitions, schema objectVersion) -Server ' + $server) -Module 'ForestDomain'
 }
 
 function Get-DomainInventory {
@@ -131,6 +134,7 @@ function Get-DomainInventory {
         }
 
         $behavior = $null
+        $head = $null
         try {
             $head = Get-ADObject -Identity ([string]$domain.DistinguishedName) -Properties 'msDS-Behavior-Version' -Server $domainServer -ErrorAction Stop
             $behavior = Get-PropertyValue -InputObject $head -Name 'msDS-Behavior-Version'
@@ -142,7 +146,11 @@ function Get-DomainInventory {
         catch { $status = 'Partial'; $details += ('Default password policy: ' + (Get-ErrorSummary -ErrorRecord $_)) }
 
         $fgppCount = ''
-        try { $fgppCount = @(Get-ADFineGrainedPasswordPolicy -Filter '*' -Server $domainServer -ErrorAction Stop).Count }
+        $fgpp = @()
+        try {
+            $fgpp = @(Get-ADFineGrainedPasswordPolicy -Filter '*' -Server $domainServer -ErrorAction Stop)
+            $fgppCount = $fgpp.Count
+        }
         catch { $status = 'Partial'; $details += ('Fine-grained password policies: ' + (Get-ErrorSummary -ErrorRecord $_)) }
 
         $dcCount = @(Get-InScopeDomainControllers -Context $Context -Domain $domainName).Count
@@ -175,6 +183,7 @@ function Get-DomainInventory {
             FineGrainedPasswordPolicyCount  = $fgppCount
         }
         New-CollectorRecord -Context $Context -Source 'Get-ADDomain; Get-ADDefaultDomainPasswordPolicy; Get-ADFineGrainedPasswordPolicy' -CollectionStatus $status -Domain $domainName -SourceServer $domainServer -Data $data -Detail ($details -join '; ')
+        Add-RawJsonEvidence -Context $Context -RelativePath ('Get-ADDomain\' + $domainName + '.json') -InputObject ([ordered]@{ Domain = $domain; DomainHead = $head; DefaultPasswordPolicy = $policy; FineGrainedPasswordPolicies = $fgpp }) -Source ('Get-ADDomain; Get-ADObject (msDS-Behavior-Version); Get-ADDefaultDomainPasswordPolicy; Get-ADFineGrainedPasswordPolicy -Server ' + $domainServer) -Module 'ForestDomain'
     }
 }
 
@@ -201,6 +210,7 @@ function Get-DomainInventoryViaLdap {
     try {
         $head = @(Invoke-LdapSearch -Server $domainServer -SearchBase $domainDN -Scope Base -Properties @('msDS-Behavior-Version', 'objectSid', 'distinguishedName') -TimeoutSeconds ([int](Get-OptionValue -Context $Context -Name 'TimeoutSeconds' -Default 60)))
         $netbios = ''
+        $crossRef = @()
         try {
             $crossRef = @(Get-ADObject -SearchBase ('CN=Partitions,' + $Context.Environment.ConfigurationNC) -LDAPFilter ('(&(objectClass=crossRef)(nCName=' + $domainDN + '))') -Properties 'nETBIOSName' -Server $Context.Environment.DiscoveryServer -ErrorAction Stop)
             if ($crossRef.Count -gt 0) { $netbios = [string](Get-PropertyValue -InputObject $crossRef[0] -Name 'nETBIOSName') }
@@ -221,6 +231,7 @@ function Get-DomainInventoryViaLdap {
                 DomainSID             = $sid
                 DomainControllerCount = @(Get-InScopeDomainControllers -Context $Context -Domain $DomainName).Count
             }) -Detail ('Get-ADDomain failed (' + $FailureDetail + '); partial data read through LDAP')
+        Add-RawJsonEvidence -Context $Context -RelativePath ('Get-ADDomain\' + $DomainName + '-ldap.json') -InputObject ([ordered]@{ DomainHead = $head; CrossRef = $crossRef }) -Source ('LDAP (fallback) -Server ' + $domainServer) -Module 'ForestDomain'
     }
     catch {
         New-CollectorRecord -Context $Context -Source 'Get-ADDomain; LDAP (fallback)' -CollectionStatus $FailureStatus -Domain $DomainName -SourceServer $domainServer -Data ([ordered]@{ DNSRoot = $DomainName }) -Detail ($FailureDetail + '; LDAP fallback: ' + (Get-ErrorSummary -ErrorRecord $_))
@@ -257,6 +268,7 @@ function Get-RecycleBinState {
 
     $server = $Context.Environment.DiscoveryServer
     $features = @(Get-ADOptionalFeature -Filter '*' -Server $server -ErrorAction Stop)
+    Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADOptionalFeature.json' -InputObject @($features) -Source ('Get-ADOptionalFeature -Filter * -Server ' + $server) -Module 'ForestDomain'
     $recycle = @($features | Where-Object { [string]$_.Name -eq 'Recycle Bin Feature' })
     foreach ($feature in $features) {
         $scopes = @($feature.EnabledScopes)
@@ -289,6 +301,7 @@ function Get-TombstoneConfiguration {
     $server = $Context.Environment.DiscoveryServer
     $dn = 'CN=Directory Service,CN=Windows NT,CN=Services,' + $Context.Environment.ConfigurationNC
     $object = Get-ADObject -Identity $dn -Properties 'tombstoneLifetime', 'msDS-deletedObjectLifetime' -Server $server -ErrorAction Stop
+    Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADObject-DirectoryService.json' -InputObject $object -Source ('Get-ADObject ' + $dn + ' -Properties tombstoneLifetime, msDS-deletedObjectLifetime -Server ' + $server) -Module 'ForestDomain'
     $tsl = Get-PropertyValue -InputObject $object -Name 'tombstoneLifetime'
     $dol = Get-PropertyValue -InputObject $object -Name 'msDS-deletedObjectLifetime'
 

@@ -231,6 +231,31 @@ Describe 'nltest and trusts' {
         Get-TrustTransitivity -TrustCategory 'Unknown' -DisallowTransivity $null -TrustAttributes 1 | Should -BeFalse
     }
 
+    It 'writes Get-ADTrust objects as raw JSON with every property kept' {
+        $sid = [byte[]](1, 4, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0)
+        $trust = [pscustomobject]@{ Target = 'contoso3.local'; Direction = [System.DayOfWeek]::Monday; TrustAttributes = 4; DisallowTransivity = $false; securityIdentifier = $sid; whenCreated = [datetime]::new(2026, 12, 8, 10, 50, 40, [System.DateTimeKind]::Utc); 'msDS-SupportedEncryptionTypes' = $null; PropertyNames = @('Target'); ServicePrincipalNames = @('a', 'b') }
+        $json = ConvertTo-RawEvidenceJson -InputObject @($trust)
+        $json | Should -Match '"whenCreated":\s*"2026-12-08T10:50:40Z"'
+        # Windows PowerShell 5.1 returns a JSON array as one object: unroll it.
+        $parsed = @($json | ConvertFrom-Json | ForEach-Object { $_ })
+        $parsed.Count | Should -Be 1
+        $parsed[0].Target | Should -Be 'contoso3.local'
+        $parsed[0].Direction | Should -Be 'Monday'
+        $parsed[0].TrustAttributes | Should -Be 4
+        $parsed[0].DisallowTransivity | Should -BeFalse
+        $parsed[0].securityIdentifier | Should -Be 'S-1-5-21-1-2-3'
+        $parsed[0].PSObject.Properties.Name | Should -Contain 'msDS-SupportedEncryptionTypes'
+        $parsed[0].PSObject.Properties.Name | Should -Not -Contain 'PropertyNames'
+        @($parsed[0].ServicePrincipalNames) | Should -Be @('a', 'b')
+        # Windows PowerShell 5.1 writes an empty array as "[" and "]" on separate lines.
+        ((ConvertTo-RawEvidenceJson -InputObject @()) -replace '\s', '') | Should -Be '[]'
+        $nested = (ConvertTo-RawEvidenceJson -InputObject ([ordered]@{ Outer = [pscustomobject]@{ Id = [guid]'11111111-2222-3333-4444-555555555555'; When = $null } }) | ConvertFrom-Json)
+        $nested.Outer.Id | Should -Be '11111111-2222-3333-4444-555555555555'
+        # Objects inside arrays keep their properties (DFSR event properties were flattened to type names).
+        $events = (ConvertTo-RawEvidenceJson -InputObject ([ordered]@{ Events = @([pscustomobject]@{ Id = 4602; Properties = @([pscustomobject]@{ Value = 'SYSVOL Share' }) }) }) | ConvertFrom-Json)
+        @($events.Events)[0].Properties[0].Value | Should -Be 'SYSVOL Share'
+    }
+
     It 'gives both ends of a trust the same relationship key' {
         Get-TrustRelationshipKey -Source 'Example.local' -Target 'partner.example.' | Should -Be (Get-TrustRelationshipKey -Source 'partner.example' -Target 'example.local')
     }

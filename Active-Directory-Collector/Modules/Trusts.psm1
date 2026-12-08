@@ -289,6 +289,7 @@ function Get-TrustInventory {
             New-CollectorRecord -Context $Context -Source 'Get-ADTrust' -CollectionStatus $status -Domain $domainName -SourceServer $domainServer -Data ([ordered]@{ SourceDomain = $domainName; HealthStatus = 'NotAssessed' }) -Detail (Get-ErrorSummary -ErrorRecord $_)
             continue
         }
+        Add-RawJsonEvidence -Context $Context -RelativePath ('Get-ADTrust\' + $domainName + '.json') -InputObject @($trusts) -Source ('Get-ADTrust -Filter * -Properties * -Server ' + $domainServer) -Module 'Trusts'
 
         foreach ($trust in $trusts) {
             $attributes = Get-PropertyValue -InputObject $trust -Name 'TrustAttributes'

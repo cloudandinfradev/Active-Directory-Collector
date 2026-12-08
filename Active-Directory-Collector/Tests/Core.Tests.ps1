@@ -34,6 +34,8 @@ Describe 'Name and address helpers' {
         $bytes = [byte[]](1, 4, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0)
         ConvertTo-SidString -Bytes $bytes | Should -Be 'S-1-5-21-1-2-3'
         ConvertTo-SidString -Bytes 'S-1-5-32-544' | Should -Be 'S-1-5-32-544'
+        # Get-ADTrust returns securityIdentifier as a SecurityIdentifier object.
+        ConvertTo-SidString -Bytes ([pscustomobject]@{ Value = 'S-1-5-21-4015187352-3074399515-2717849508' } | Add-Member -MemberType ScriptMethod -Name ToString -Value { $this.Value } -Force -PassThru) | Should -Be 'S-1-5-21-4015187352-3074399515-2717849508'
     }
 
     It 'tests <Address> in <Subnet> as <Expected>' -TestCases @(

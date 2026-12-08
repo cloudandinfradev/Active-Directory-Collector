@@ -124,16 +124,16 @@ function Invoke-DnsQuery {
     try {
         $records = @(Resolve-DnsName -Name $Name -Type $Type -Server $Server -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop)
         $answers = @($records | Where-Object { [string]$_.Type -eq $Type -and ([string]$_.Section -eq 'Answer' -or -not $_.Section) })
-        [pscustomobject]@{ Status = 'Success'; Records = $answers; Error = '' }
+        [pscustomobject]@{ Status = 'Success'; Records = $answers; AllRecords = $records; Error = '' }
     }
     catch {
         $code = $null
         try { $code = $_.Exception.NativeErrorCode } catch { }
         $message = Get-ErrorSummary -ErrorRecord $_
         if ($code -eq 9003 -or $code -eq 9501 -or $message -match 'DNS name does not exist|No records') {
-            return [pscustomobject]@{ Status = 'NoRecords'; Records = @(); Error = $message }
+            return [pscustomobject]@{ Status = 'NoRecords'; Records = @(); AllRecords = @(); Error = $message }
         }
-        [pscustomobject]@{ Status = 'Failed'; Records = @(); Error = $message }
+        [pscustomobject]@{ Status = 'Failed'; Records = @(); AllRecords = @(); Error = $message }
     }
 }
 
@@ -180,6 +180,7 @@ function Get-DnsZonesViaModule {
             DnsSecDenialOfExistence = [string](Get-PropertyValue -InputObject $dnssec -Name 'DenialOfExistence')
             Source                  = 'Get-DnsServerZone; Get-DnsServerZoneAging; Get-DnsServerDnsSecZoneSetting'
             Detail                  = ($details -join '; ')
+            Raw                     = [ordered]@{ Zone = $zone; Aging = $aging; DnsSec = $dnssec }
         }
     }
 }
@@ -217,6 +218,7 @@ function Get-DnsZonesViaCim {
             DnsSecDenialOfExistence = ''
             Source                  = 'CIM root\MicrosoftDNS MicrosoftDNS_Zone'
             Detail                  = 'DNSSEC settings NotAvailable through the CIM fallback'
+            Raw                     = [ordered]@{ Zone = $zone }
         }
     }
 }
@@ -232,14 +234,17 @@ function Get-DnsServerSnapshotViaModule {
     $scavenging = $null
     try { $scavenging = Get-DnsServerScavenging -ComputerName $Server -ErrorAction Stop } catch { $details += ('Scavenging: ' + (Get-ErrorSummary -ErrorRecord $_)) }
     $rootHints = @()
+    $rawRootHints = @()
     try {
-        $rootHints = @(Get-DnsServerRootHint -ComputerName $Server -ErrorAction Stop | ForEach-Object {
+        $rawRootHints = @(Get-DnsServerRootHint -ComputerName $Server -ErrorAction Stop)
+        $rootHints = @($rawRootHints | ForEach-Object {
                 $ns = Get-PropertyValue -InputObject $_ -Name 'NameServer'
                 [string](Get-PropertyValue -InputObject (Get-PropertyValue -InputObject $ns -Name 'RecordData') -Name 'NameServer')
             } | Where-Object { $_ })
     }
     catch { $details += ('Root hints: ' + (Get-ErrorSummary -ErrorRecord $_)) }
     $version = ''
+    $setting = $null
     try {
         $setting = Get-DnsServerSetting -ComputerName $Server -ErrorAction Stop
         $version = ([string]$setting.MajorVersion + '.' + [string]$setting.MinorVersion + '.' + [string]$setting.BuildNumber)
@@ -267,6 +272,7 @@ function Get-DnsServerSnapshotViaModule {
         Zones              = $zones
         Partial            = ($details.Count -gt 0)
         Detail             = ($details -join '; ')
+        Raw                = [ordered]@{ Forwarder = $forwarder; Recursion = $recursion; Scavenging = $scavenging; RootHints = $rawRootHints; ServerSetting = $setting }
     }
 }
 
@@ -303,6 +309,7 @@ function Get-DnsServerSnapshotViaCim {
         Zones              = $zones
         Partial            = $true
         Detail             = ($details -join '; ')
+        Raw                = [ordered]@{ MicrosoftDNS_Server = $server }
     }
 }
 
@@ -463,6 +470,13 @@ function Get-DnsServerInventory {
         $data['ZoneCount'] = $zones.Count
         $data['ConditionalForwarderCount'] = @($zones | Where-Object { $_.ZoneType -eq 'Forwarder' }).Count
         $data['FallbackUsed'] = Get-PropertyValue -InputObject $s -Name 'FallbackUsed'
+        Add-RawJsonEvidence -Context $Context -RelativePath ('DNS\' + $target.Name + '.json') -InputObject ([ordered]@{
+                Source = $s.Source
+                Status = $s.Status
+                Detail = $s.Detail
+                Server = (Get-PropertyValue -InputObject $s -Name 'Raw')
+                Zones  = @($zones | ForEach-Object { Get-PropertyValue -InputObject $_ -Name 'Raw' })
+            }) -Source ($s.Source + ' -ComputerName ' + $target.Name) -Module 'DNS' -Depth 6
         New-CollectorRecord -Context $Context -Source $s.Source -CollectionStatus $s.Status -Domain $target.Domain -SourceServer $target.Name -Data $data -Detail $s.Detail
     }
 }
@@ -512,7 +526,7 @@ function Get-DnsZoneInventory {
         foreach ($zone in @($s.Zones)) {
             $data = [ordered]@{ DnsServer = $name }
             foreach ($property in $zone.PSObject.Properties) {
-                if ($property.Name -eq 'Source' -or $property.Name -eq 'Detail') { continue }
+                if ($property.Name -eq 'Source' -or $property.Name -eq 'Detail' -or $property.Name -eq 'Raw') { continue }
                 $data[$property.Name] = $property.Value
             }
             $status = 'Success'
@@ -730,12 +744,14 @@ function Get-DcLocatorChecks {
 
     foreach ($server in $servers) {
         $consecutiveFailures = 0
+        $rawQueries = @()
         foreach ($query in $queries) {
             if ($consecutiveFailures -ge 3) {
                 New-CollectorRecord -Context $Context -Source 'Resolve-DnsName' -CollectionStatus 'NotTested' -Domain $query.Domain -SourceServer $server -Data ([ordered]@{ DnsServer = $server; QueryName = $query.Name; QueryType = $query.Type; Site = $query.Site; Result = 'NotTested'; HealthStatus = 'NotAssessed' }) -Detail 'Skipped after three consecutive query failures against this DNS server'
                 continue
             }
             $answer = Invoke-DnsQuery -Name $query.Name -Type $query.Type -Server $server
+            $rawQueries += [ordered]@{ QueryName = $query.Name; QueryType = $query.Type; Status = $answer.Status; Error = $answer.Error; Records = @($answer.AllRecords) }
             if ($answer.Status -eq 'Failed') {
                 $consecutiveFailures++
                 New-CollectorRecord -Context $Context -Source 'Resolve-DnsName' -CollectionStatus 'Failed' -Domain $query.Domain -SourceServer $server -Data ([ordered]@{ DnsServer = $server; QueryName = $query.Name; QueryType = $query.Type; Site = $query.Site; ExpectedTargets = $query.Expected; Result = 'QueryFailed'; HealthStatus = 'NotAssessed' }) -Detail $answer.Error
@@ -772,6 +788,7 @@ function Get-DcLocatorChecks {
                     HealthStatus    = $health
                 }) -Detail $detail
         }
+        Add-RawJsonEvidence -Context $Context -RelativePath ('DnsLocator\' + $server + '.json') -InputObject @($rawQueries) -Source ('Resolve-DnsName -Server ' + $server + ' -DnsOnly -NoHostsFile -QuickTimeout') -Module 'DNS'
     }
 }
 

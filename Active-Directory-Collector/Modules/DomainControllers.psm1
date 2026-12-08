@@ -76,6 +76,7 @@ function Find-DomainControllersViaLdap {
     $domainDN = ConvertTo-DomainDN -DomainName $Domain
     $timeout = [int](Get-OptionValue -Context $Context -Name 'TimeoutSeconds' -Default 60)
     $computers = @(Invoke-LdapSearch -Server $Domain -SearchBase $domainDN -LdapFilter '(&(objectCategory=computer)(|(primaryGroupID=516)(primaryGroupID=521)))' -Properties @('name', 'dNSHostName', 'operatingSystem', 'operatingSystemVersion', 'primaryGroupID', 'serverReferenceBL', 'distinguishedName') -TimeoutSeconds $timeout)
+    Add-RawJsonEvidence -Context $Context -RelativePath ('Get-ADDomainController\' + $Domain + '-ldap.json') -InputObject @($computers) -Source ('LDAP (fallback) DC computer objects -Server ' + $Domain) -Module 'DomainControllers'
 
     foreach ($computer in $computers) {
         $hostName = ([string]$computer.dNSHostName).ToLowerInvariant()
@@ -134,6 +135,7 @@ function Find-ForestDomainControllers {
     foreach ($domain in @($Context.Environment.Domains)) {
         try {
             $dcs = @(Get-ADDomainController -Filter '*' -Server $domain -ErrorAction Stop)
+            Add-RawJsonEvidence -Context $Context -RelativePath ('Get-ADDomainController\' + $domain + '.json') -InputObject @($dcs) -Source ('Get-ADDomainController -Filter * -Server ' + $domain) -Module 'DomainControllers'
             foreach ($dc in $dcs) { ConvertTo-DcDescriptor -DomainController $dc -Source 'Get-ADDomainController' }
         }
         catch {
@@ -210,7 +212,7 @@ function Get-DcHostData {
     )
 
     $hostKey = $DomainController.HostName.ToLowerInvariant()
-    $data = @{ Status = 'NotTested'; Detail = ''; OS = $null; Services = @{}; Shares = @(); Nics = @(); Errors = @() }
+    $data = @{ Status = 'NotTested'; Detail = ''; OS = $null; Services = @{}; RawServices = @(); Shares = @(); Nics = @(); Errors = @() }
     $session = Get-DcCimSession -Context $Context -HostName $hostKey
     if ($null -eq $session) {
         $data.Status = 'NotAvailable'
@@ -236,7 +238,8 @@ function Get-DcHostData {
 
     try {
         $filter = (($script:DcServiceNames | ForEach-Object { "Name='" + $_ + "'" }) -join ' OR ')
-        foreach ($service in @(Get-CimInstance -CimSession $session -ClassName Win32_Service -Filter $filter -OperationTimeoutSec $timeout -ErrorAction Stop)) {
+        $data.RawServices = @(Get-CimInstance -CimSession $session -ClassName Win32_Service -Filter $filter -OperationTimeoutSec $timeout -ErrorAction Stop)
+        foreach ($service in $data.RawServices) {
             $data.Services[[string]$service.Name] = [pscustomobject]@{ State = [string]$service.State; StartMode = [string]$service.StartMode }
         }
         $okCount++
@@ -309,6 +312,7 @@ function Get-SitesServerObjects {
     $sitesDN = 'CN=Sites,' + $configNC
     $servers = @(Get-ADObject -SearchBase $sitesDN -LDAPFilter '(objectClass=server)' -Properties 'dNSHostName', 'serverReference' -Server $server -ErrorAction Stop)
     $ntds = @(Get-ADObject -SearchBase $sitesDN -LDAPFilter '(objectClass=nTDSDSA)' -Server $server -ErrorAction Stop)
+    Add-RawJsonEvidence -Context $Context -RelativePath 'Sites-Server-Objects.json' -InputObject ([ordered]@{ Servers = $servers; NtdsSettings = $ntds }) -Source ('Get-ADObject (server and nTDSDSA objects under ' + $sitesDN + ') -Server ' + $server) -Module 'DomainControllers'
     $parents = @{}
     foreach ($n in $ntds) {
         $dn = [string]$n.DistinguishedName
@@ -382,6 +386,16 @@ function Get-DomainControllerInventory {
         }
 
         $hostData = Get-DcHostData -Context $Context -DomainController $dc
+        Add-RawJsonEvidence -Context $Context -RelativePath ('DC-Details\' + $dc.HostName + '.json') -InputObject ([ordered]@{
+                ComputerObject = $computer
+                NtdsSettings   = $ntds
+                CimStatus      = $hostData.Status
+                CimErrors      = @($hostData.Errors)
+                OperatingSystem = $hostData.OS
+                Services       = @($hostData.RawServices)
+                Shares         = @($hostData.Shares)
+                NetworkAdapters = @($hostData.Nics)
+            }) -Source 'Get-ADComputer; Get-ADObject (NTDS Settings); CIM Win32_OperatingSystem, Win32_Service, Win32_Share, Win32_NetworkAdapterConfiguration' -Module 'DomainControllers'
         $os = $hostData.OS
         $osStatus = 'PartialFromADOnly'
         if ($null -ne $os) { $osStatus = 'Full' }
@@ -539,6 +553,13 @@ function Get-LdapsCertificate {
                 NotAfter      = $certificate.NotAfter
                 Thumbprint    = $certificate.Thumbprint
                 SubjectAltNames = $san
+                SerialNumber  = $certificate.SerialNumber
+                SignatureAlgorithm = [string]$certificate.SignatureAlgorithm.FriendlyName
+                TlsProtocol   = [string]$ssl.SslProtocol
+                CipherAlgorithm = [string]$ssl.CipherAlgorithm
+                HashAlgorithm = [string]$ssl.HashAlgorithm
+                KeyExchangeAlgorithm = [string]$ssl.KeyExchangeAlgorithm
+                CertificateBase64 = [Convert]::ToBase64String($certificate.RawData)
             }
         }
         finally { $ssl.Dispose() }
@@ -570,6 +591,7 @@ function Test-DomainControllerPorts {
     }
     $throttle = [int](Get-OptionValue -Context $Context -Name 'ThrottleLimit' -Default 8)
     $results = @(Test-TcpPortBatch -Targets $targets -TimeoutMilliseconds 3000 -ThrottleLimit ([Math]::Max(1, $throttle * 8)))
+    Add-RawJsonEvidence -Context $Context -RelativePath 'DC-Port-Checks.json' -InputObject @($results) -Source 'TCP connect (Test-TcpPortBatch), 3000 ms timeout' -Module 'DomainControllers'
     $byKey = @{}
     foreach ($r in $results) { $byKey[([string]$r.ComputerName).ToLowerInvariant() + ':' + $r.Port] = $r }
 
@@ -626,6 +648,7 @@ function Test-DomainControllerPorts {
         }
         try {
             $cert = Get-LdapsCertificate -ComputerName $dc.HostName -TimeoutMilliseconds 5000
+            Add-RawJsonEvidence -Context $Context -RelativePath ('LDAPS\' + $dc.HostName + '.json') -InputObject $cert -Source ('SslStream TLS handshake to ' + $dc.HostName + ':636') -Module 'DomainControllers'
             $days = [Math]::Floor(($cert.NotAfter.ToUniversalTime() - (Get-Date).ToUniversalTime()).TotalDays)
             $health = 'Healthy'
             if ($days -lt 0) { $health = 'Critical' } elseif ($days -lt 30) { $health = 'Warning' }
@@ -642,6 +665,7 @@ function Test-DomainControllerPorts {
         }
         catch {
             $errorSummary = Get-ErrorSummary -ErrorRecord $_
+            Add-RawJsonEvidence -Context $Context -RelativePath ('LDAPS\' + $dc.HostName + '.json') -InputObject ([ordered]@{ ComputerName = $dc.HostName; Port = 636; Error = $errorSummary }) -Source ('SslStream TLS handshake to ' + $dc.HostName + ':636') -Module 'DomainControllers'
             if (Test-TlsHandshakeRefused -Message $errorSummary) {
                 # Port 636 accepts TCP but the DC drops the TLS handshake: the usual cause is
                 # no Server Authentication certificate in the DC's store, so LDAPS is not usable.

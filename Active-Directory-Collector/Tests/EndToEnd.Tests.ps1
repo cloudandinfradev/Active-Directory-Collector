@@ -117,6 +117,31 @@ Describe 'Full collection against the synthetic forest' {
         ($trusts | Where-Object { $_.SourceDomain -eq 'child.example.local' }).TrustCategory | Should -Be 'ParentChild'
     }
 
+    It 'keeps the raw Get-ADTrust output as JSON for each domain' {
+        foreach ($domain in @('example.local', 'child.example.local')) {
+            $entry = $manifest.Files | Where-Object { $_.File -eq ('Raw-Evidence/Get-ADTrust/' + $domain + '.json') }
+            $entry.Status | Should -Be 'Success'
+            $raw = @(Get-Content -LiteralPath (Join-Path -Path $folder -ChildPath ('Raw-Evidence\Get-ADTrust\' + $domain + '.json')) -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+            $raw.Count | Should -BeGreaterThan 0
+        }
+        $root = @(Get-Content -LiteralPath (Join-Path -Path $folder -ChildPath 'Raw-Evidence\Get-ADTrust\example.local.json') -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+        ($root | Where-Object { $_.Target -eq 'partner.example' }).TrustAttributes | Should -Be 4
+    }
+
+    It 'keeps raw JSON evidence for every cmdlet, CIM and probe source' {
+        $expected = @('PreFlight-Host.json', 'PreFlight-AD.json', 'Get-ADForest.json', 'Get-ADDomain/*.json', 'Get-ADDomainController/*.json', 'DC-Details/*.json',
+            'Sites-Server-Objects.json', 'FSMO-Role-Objects.json', 'Get-ADReplicationSite.json', 'Get-ADReplicationSubnet.json', 'Get-ADReplicationSiteLink.json',
+            'ReplPartners/*.json', 'Get-ADReplicationAttributeMetadata-dSASignature.json', 'Get-ADOptionalFeature.json', 'Get-ADObject-DirectoryService.json',
+            'DNS/*.json', 'DnsLocator/*.json', 'SYSVOL/*.json', 'DC-Port-Checks.json')
+        foreach ($pattern in $expected) {
+            @($manifest.Files | Where-Object { $_.File -like ('Raw-Evidence/' + $pattern) -and $_.Status -eq 'Success' }).Count | Should -BeGreaterThan 0 -Because $pattern
+        }
+        foreach ($entry in @($manifest.Files | Where-Object { $_.File -like 'Raw-Evidence/*.json' })) {
+            $text = Get-Content -LiteralPath (Join-Path -Path $folder -ChildPath ($entry.File -replace '/', '\')) -Raw
+            { $null = $text | ConvertFrom-Json } | Should -Not -Throw -Because $entry.File
+        }
+    }
+
     It 'reports trust source domains as DNS names even though Get-ADTrust returns a DN' {
         $trusts = Import-EvidenceCsv '07-Trusts-Full.csv'
         @($trusts | Where-Object { $_.SourceDomain -match '^DC=' -or $_.RelationshipKey -match 'dc=' }).Count | Should -Be 0
