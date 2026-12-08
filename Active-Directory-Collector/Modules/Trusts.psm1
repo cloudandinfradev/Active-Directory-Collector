@@ -268,43 +268,6 @@ function Invoke-TrustSecureChannelQuery {
     [pscustomobject]@{ CollectionStatus = $status; Result = $result; Detail = ($perDc -join '; '); DcsQueried = $queried }
 }
 
-# ADEntity bookkeeping properties left out of the raw Get-ADTrust JSON.
-$script:TrustRawJsonSkip = @('PropertyNames', 'AddedProperties', 'RemovedProperties', 'ModifiedProperties', 'PropertyCount')
-
-function ConvertTo-TrustRawJson {
-    <#
-    .SYNOPSIS
-        Returns the Get-ADTrust objects for one domain as JSON text, with every property
-        kept, so the raw values behind 07-Trusts-Full.csv can be checked.
-    .DESCRIPTION
-        Properties are sorted by name. Dates become ISO 8601 UTC, enums their names,
-        securityIdentifier a SID string, other byte arrays Base64 and collections arrays of
-        strings. Numbers, booleans and strings are kept as they are.
-    #>
-    [CmdletBinding()]
-    param([AllowNull()] [AllowEmptyCollection()] [object[]]$Trusts)
-    $items = @()
-    foreach ($trust in @($Trusts)) {
-        if ($null -eq $trust) { continue }
-        $entry = [ordered]@{}
-        foreach ($name in @($trust.PSObject.Properties | ForEach-Object { $_.Name } | Where-Object { $_ -notin $script:TrustRawJsonSkip } | Sort-Object -Unique)) {
-            # Read the property directly: returning it from a function would unroll byte arrays.
-            $value = $trust.PSObject.Properties[$name].Value
-            if ($null -eq $value) { $entry[$name] = $null }
-            elseif ($value -is [string] -or $value.GetType().IsPrimitive) { $entry[$name] = $value }
-            elseif ($value -is [System.Enum]) { $entry[$name] = [string]$value }
-            elseif ($value -is [datetime] -or $value -is [datetimeoffset]) { $entry[$name] = (ConvertTo-IsoUtcString -Value $value) }
-            elseif ($value -is [byte[]] -and $name -eq 'securityIdentifier') { $entry[$name] = (ConvertTo-SidString -Bytes $value) }
-            elseif ($value -is [byte[]]) { $entry[$name] = [Convert]::ToBase64String($value) }
-            elseif ($value -is [System.Security.AccessControl.ObjectSecurity]) { $entry[$name] = $value.GetSecurityDescriptorSddlForm('All') }
-            elseif ($value -is [System.Collections.IEnumerable] -and -not ($value -is [System.Collections.IDictionary])) { $entry[$name] = @($value | ForEach-Object { ConvertTo-FlatString -Value $_ }) }
-            else { $entry[$name] = (ConvertTo-FlatString -Value $value) }
-        }
-        $items += [pscustomobject]$entry
-    }
-    ConvertTo-Json -InputObject @($items) -Depth 4
-}
-
 function Get-TrustInventory {
     <# .SYNOPSIS Builds 07-Trusts-Full.csv: one row per source-to-target relationship. #>
     [CmdletBinding()]
@@ -326,10 +289,7 @@ function Get-TrustInventory {
             New-CollectorRecord -Context $Context -Source 'Get-ADTrust' -CollectionStatus $status -Domain $domainName -SourceServer $domainServer -Data ([ordered]@{ SourceDomain = $domainName; HealthStatus = 'NotAssessed' }) -Detail (Get-ErrorSummary -ErrorRecord $_)
             continue
         }
-        try {
-            Add-RawEvidence -Context $Context -RelativePath ('Get-ADTrust\' + $domainName + '.json') -Lines @(ConvertTo-TrustRawJson -Trusts $trusts) -Source ('Get-ADTrust -Filter * -Properties * -Server ' + $domainServer) -Module 'Trusts'
-        }
-        catch { Write-CollectorLog -Context $Context -Level WARN -Module 'Trusts' -Message ('Get-ADTrust raw JSON for ' + $domainName + ': ' + (Get-ErrorSummary -ErrorRecord $_)) }
+        Add-RawJsonEvidence -Context $Context -RelativePath ('Get-ADTrust\' + $domainName + '.json') -InputObject @($trusts) -Source ('Get-ADTrust -Filter * -Properties * -Server ' + $domainServer) -Module 'Trusts'
 
         foreach ($trust in $trusts) {
             $attributes = Get-PropertyValue -InputObject $trust -Name 'TrustAttributes'
@@ -415,4 +375,4 @@ function Get-TrustInventory {
 }
 
 Export-ModuleMember -Function ConvertFrom-FlagValue, ConvertTo-EnumNumber, ConvertFrom-TrustAttributes, ConvertFrom-SupportedEncryptionTypes, Get-TrustRc4Indicator,
-Get-TrustCategory, Get-TrustTransitivity, ConvertTo-TrustRawJson, Get-TrustRelationshipKey, ConvertFrom-NltestScQuery, Invoke-TrustSecureChannelQuery, Get-TrustInventory
+Get-TrustCategory, Get-TrustTransitivity, Get-TrustRelationshipKey, ConvertFrom-NltestScQuery, Invoke-TrustSecureChannelQuery, Get-TrustInventory

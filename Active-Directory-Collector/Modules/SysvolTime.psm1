@@ -133,6 +133,7 @@ function Get-SysvolReplicationState {
 
         $flags = $null
         $flagsState = 'NotSet'
+        $settings = $null
         $settingsDN = 'CN=DFSR-GlobalSettings,CN=System,' + $domainDN
         try {
             $settings = Get-ADObject -Identity $settingsDN -Properties 'msDFSR-Flags' -Server $domainServer -ErrorAction Stop
@@ -150,6 +151,12 @@ function Get-SysvolReplicationState {
         $frsObject = Test-AdObjectExists -Identity ('CN=Domain System Volume (SYSVOL share),CN=File Replication Service,CN=System,' + $domainDN) -Server $domainServer
 
         $mechanism = Get-SysvolMechanismDecision -DfsrmigState $dfsrmigState -FlagsState $flagsState -DfsrGroupPresent $dfsrGroup -FrsObjectPresent $frsObject
+        Add-RawJsonEvidence -Context $Context -RelativePath ('SYSVOL\' + $domainName + '.json') -InputObject ([ordered]@{
+                DfsrGlobalSettings     = $settings
+                DfsrSysvolGroupPresent = $dfsrGroup
+                FrsSysvolObjectPresent = $frsObject
+                DfsrmigGlobalState     = $dfsrmigState
+            }) -Source ('Get-ADObject ' + $settingsDN + ' -Properties msDFSR-Flags; Get-ADObject (DFSR/FRS SYSVOL objects) -Server ' + $domainServer) -Module 'SysvolTime'
         $environment.SysvolMechanism[$domainName] = $mechanism
 
         $health = 'Healthy'
@@ -222,6 +229,9 @@ function Get-DcSysvolState {
 
     $folderState = ''
     $folderStateName = ''
+    $folder = $null
+    $events = @()
+    $eventError = ''
     if ($Mechanism -eq 'DFSR' -or $Mechanism -eq 'Migrating') {
         $session = Get-DcCimSession -Context $Context -HostName $dc.HostName
         if ($null -ne $session) {
@@ -257,6 +267,7 @@ function Get-DcSysvolState {
             }
         }
         catch {
+            $eventError = Get-ErrorSummary -ErrorRecord $_
             if ([string]$_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*' -or (Get-ErrorSummary -ErrorRecord $_) -match 'No events were found') { $eventSummary = 'None in the last 30 days' }
             else { $status = 'Partial'; $details += ('DFS Replication events: ' + (Get-ErrorSummary -ErrorRecord $_)) }
         }
@@ -269,6 +280,13 @@ function Get-DcSysvolState {
     }
     elseif (-not $haveServices -and $folderState -eq '' -and $eventSummary -eq '') { $health = 'NotAssessed' }
 
+    if ($Mechanism -eq 'DFSR' -or $Mechanism -eq 'Migrating') {
+        Add-RawJsonEvidence -Context $Context -RelativePath ('SYSVOL\' + $dc.HostName + '.json') -InputObject ([ordered]@{
+                DfsrReplicatedFolderInfo = $folder
+                DfsrEvents               = @($events)
+                DfsrEventsError          = $eventError
+            }) -Source ('CIM root\MicrosoftDfs DfsrReplicatedFolderInfo; Get-WinEvent (DFS Replication, last 30 days) -ComputerName ' + $dc.HostName) -Module 'SysvolTime'
+    }
     New-CollectorRecord -Context $Context -Source ($sources -join '; ') -CollectionStatus $status -Domain $dc.Domain -SourceServer $dc.HostName -Data ([ordered]@{
             RecordType              = 'DomainController'
             DomainController        = $dc.HostName
@@ -398,6 +416,7 @@ function Get-TimeConfiguration {
             if ($null -ne $session) {
                 try {
                     $reg = Get-W32TimeRegistryValues -CimSession $session
+                    Add-RawJsonEvidence -Context $Context -RelativePath ('w32tm\' + $dc.Name + '-registry.json') -InputObject $reg -Source ('StdRegProv GetStringValue HKLM\SYSTEM\CurrentControlSet\Services\W32Time\Parameters (Type, NtpServer) on ' + $dc.HostName) -Module 'SysvolTime'
                     $config = [pscustomobject]@{ Type = $reg.Type; NtpServer = $reg.NtpServer; AnnounceFlags = '' }
                     $configSource = 'StdRegProv (registry fallback)'
                 }

@@ -91,6 +91,7 @@ function Test-ExecutionEnvironment {
     catch {
         Add-PreFlightResult -Context $Context -Check 'Windows version' -Result 'WARN' -Detail ('Could not read Win32_OperatingSystem: ' + (Get-ErrorSummary -ErrorRecord $_)) -Source 'CIM Win32_OperatingSystem'
     }
+    Add-RawJsonEvidence -Context $Context -RelativePath 'PreFlight-Host.json' -InputObject ([ordered]@{ OperatingSystem = $os; ComputerSystem = $cs }) -Source 'CIM Win32_OperatingSystem, Win32_ComputerSystem (execution host)' -Module 'PreFlight'
 
     if ($null -ne $os) {
         $build = 0
@@ -334,6 +335,7 @@ function Test-AdConnectivity {
     try {
         $discovered = Get-ADDomainController -Discover -ErrorAction Stop
         Add-PreFlightResult -Context $Context -Check 'Domain Controller discovered' -Result 'PASS' -Detail ([string]$discovered.HostName) -Source 'Get-ADDomainController -Discover'
+        Add-RawJsonEvidence -Context $Context -RelativePath 'PreFlight-AD.json' -InputObject ([ordered]@{ RootDSE = $rootDse; Forest = $forest; CurrentDomain = $currentDomain; DiscoveredDomainController = $discovered }) -Source 'Get-ADRootDSE; Get-ADForest; Get-ADDomain; Get-ADDomainController -Discover' -Module 'PreFlight'
     }
     catch {
         Add-PreFlightResult -Context $Context -Check 'Domain Controller discovered' -Result 'FAIL' -Detail (Get-ErrorSummary -ErrorRecord $_) -Source 'Get-ADDomainController -Discover'
@@ -451,6 +453,7 @@ function Test-OutputLocation {
     try {
         $qualifier = Split-Path -Path $Context.OutputFolder -Qualifier -ErrorAction Stop
         $disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter ("DeviceID='" + $qualifier + "'") -ErrorAction Stop | Select-Object -First 1
+        Add-RawJsonEvidence -Context $Context -RelativePath 'PreFlight-Disk.json' -InputObject $disk -Source ('CIM Win32_LogicalDisk ' + $qualifier) -Module 'PreFlight'
         $freeMb = [Math]::Round(([double]$disk.FreeSpace) / 1MB)
         if ($freeMb -lt 500) {
             Add-PreFlightResult -Context $Context -Check 'Sufficient free disk space' -Result 'WARN' -Detail ([string]$freeMb + ' MB free on ' + $qualifier + '; at least 500 MB is recommended') -Source 'CIM Win32_LogicalDisk'

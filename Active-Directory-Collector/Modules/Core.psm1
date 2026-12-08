@@ -256,6 +256,104 @@ function Add-RawEvidence {
         })
 }
 
+# Bookkeeping properties of AD (ADEntity) and CIM objects left out of raw JSON evidence.
+$script:RawJsonSkipProperties = @('PropertyNames', 'AddedProperties', 'RemovedProperties', 'ModifiedProperties', 'PropertyCount',
+    'CimClass', 'CimInstanceProperties', 'CimSystemProperties')
+
+function ConvertTo-RawJsonValue {
+    <#
+    .SYNOPSIS
+        Converts a cmdlet, CIM or .NET value to plain data for raw JSON evidence: dates to
+        ISO 8601 UTC, enums to names, SIDs to S-1-5-... strings, other byte arrays to Base64,
+        security descriptors to SDDL, collections to arrays and objects to their properties
+        (sorted by name) down to -Depth levels, below which values are flattened to text.
+        A property whose getter fails is written as the error text instead of stopping.
+    #>
+    [CmdletBinding()]
+    param([AllowNull()] $Value, [string]$Name = '', [int]$Depth = 4)
+
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [string] -or $Value -is [bool] -or $Value -is [char]) { return $Value }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [single] -or $Value -is [decimal] -or
+        $Value -is [byte] -or $Value -is [sbyte] -or $Value -is [int16] -or $Value -is [uint16] -or $Value -is [uint32] -or $Value -is [uint64]) { return $Value }
+    if ($Value -is [System.Enum]) { return [string]$Value }
+    if ($Value -is [datetime] -or $Value -is [datetimeoffset]) { return (ConvertTo-IsoUtcString -Value $Value) }
+    if ($Value -is [byte[]]) {
+        if ($Name -eq 'securityIdentifier' -or $Name -eq 'objectSid' -or $Name -eq 'SID') {
+            $sid = ConvertTo-SidString -Bytes $Value
+            if ($sid) { return $sid }
+        }
+        return [Convert]::ToBase64String($Value)
+    }
+    if ($Value -is [System.Security.AccessControl.ObjectSecurity]) {
+        try { return $Value.GetSecurityDescriptorSddlForm('All') } catch { return (ConvertTo-FlatString -Value $Value) }
+    }
+    if ($Value -is [System.ValueType] -or $Value -is [guid] -or $Value -is [timespan] -or $Value -is [System.Security.Principal.IdentityReference] -or
+        $Value -is [System.Net.IPAddress] -or $Value -is [type] -or $Value -is [scriptblock]) {
+        return (ConvertTo-FlatString -Value $Value)
+    }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $entry = [ordered]@{}
+        foreach ($key in @($Value.Keys)) {
+            if ($Depth -le 0) { $entry[[string]$key] = (ConvertTo-FlatString -Value $Value[$key]) }
+            else { $entry[[string]$key] = (ConvertTo-RawJsonValue -Value $Value[$key] -Name ([string]$key) -Depth ($Depth - 1)) }
+        }
+        return $entry
+    }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $items = @()
+        foreach ($item in $Value) {
+            if ($Depth -le 0) { $items += (ConvertTo-FlatString -Value $item) }
+            else { $items += , (ConvertTo-RawJsonValue -Value $item -Name $Name -Depth ($Depth - 1)) }
+        }
+        return , $items
+    }
+    if ($Depth -le 0) { return (ConvertTo-FlatString -Value $Value) }
+
+    $names = @($Value.PSObject.Properties | ForEach-Object { $_.Name } | Where-Object { $_ -notin $script:RawJsonSkipProperties } | Sort-Object -Unique)
+    if ($names.Count -eq 0) { return (ConvertTo-FlatString -Value $Value) }
+    $object = [ordered]@{}
+    foreach ($propertyName in $names) {
+        # Read each property directly: a function return would unroll byte arrays.
+        try { $propertyValue = $Value.PSObject.Properties[$propertyName].Value }
+        catch { $object[$propertyName] = ('(could not read: ' + (Get-ErrorSummary -ErrorRecord $_) + ')'); continue }
+        $object[$propertyName] = (ConvertTo-RawJsonValue -Value $propertyValue -Name $propertyName -Depth ($Depth - 1))
+    }
+    $object
+}
+
+function ConvertTo-RawEvidenceJson {
+    <# .SYNOPSIS Returns the JSON text for raw evidence (see ConvertTo-RawJsonValue). #>
+    [CmdletBinding()]
+    param([AllowNull()] $InputObject, [int]$Depth = 4)
+    $value = ConvertTo-RawJsonValue -Value $InputObject -Depth $Depth
+    ConvertTo-Json -InputObject $value -Depth ($Depth + 4)
+}
+
+function Add-RawJsonEvidence {
+    <#
+    .SYNOPSIS
+        Queues cmdlet, CIM or probe results as a raw JSON evidence file. A conversion failure
+        is logged as a warning and never stops the collection.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [hashtable]$Context,
+        [Parameter(Mandatory = $true)] [string]$RelativePath,
+        [AllowNull()] $InputObject,
+        [Parameter(Mandatory = $true)] [string]$Source,
+        [Parameter(Mandatory = $true)] [string]$Module,
+        [int]$Depth = 4
+    )
+    try {
+        $json = ConvertTo-RawEvidenceJson -InputObject $InputObject -Depth $Depth
+        Add-RawEvidence -Context $Context -RelativePath $RelativePath -Lines @($json) -Source $Source -Module $Module
+    }
+    catch {
+        Write-CollectorLog -Context $Context -Level WARN -Module $Module -Target $RelativePath -Message ('Raw JSON evidence not written: ' + (Get-ErrorSummary -ErrorRecord $_))
+    }
+}
+
 function Get-ErrorSummary {
     <# .SYNOPSIS Returns a one-line error message without a stack trace. #>
     [CmdletBinding()]
@@ -857,7 +955,7 @@ function Get-OptionValue {
 }
 
 Export-ModuleMember -Function Get-CollectorVersion, Get-DomainQueryServer, Get-CollectionSectionKeys, New-CollectorContext, Test-FullLanguageMode,
-Test-EnglishCulture, New-CollectorRecord, Add-CollectionIssue, Add-RawEvidence, Get-ErrorSummary, Get-ErrorCollectionStatus,
+Test-EnglishCulture, New-CollectorRecord, Add-CollectionIssue, Add-RawEvidence, ConvertTo-RawJsonValue, ConvertTo-RawEvidenceJson, Add-RawJsonEvidence, Get-ErrorSummary, Get-ErrorCollectionStatus,
 Test-NotFoundError, Get-PropertyValue, ConvertTo-IsoUtcString, ConvertFrom-FileTimeToIsoUtc, ConvertTo-FlatString, ConvertTo-DomainNameFromDN,
 ConvertTo-DomainDN, Get-RdnValue, Get-ShortHostName, Test-FsmoOwnerOrphaned, ConvertTo-SidString, ConvertTo-IPAddressBytes,
 Test-IPAddressInSubnet, Test-LoopbackAddress, Test-PrivateIPAddress, Test-IPAddressString, Test-TcpPortBatch, Test-TcpPort,

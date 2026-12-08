@@ -43,15 +43,15 @@ function Test-FsmoHolder {
         [Parameter(Mandatory = $true)] [hashtable]$Context,
         [AllowEmptyString()] [string]$Holder
     )
-    $result = [ordered]@{ InDcInventory = ''; ResolvesInDns = ''; LdapBind = '' }
+    $result = [ordered]@{ InDcInventory = ''; ResolvesInDns = ''; LdapBind = ''; DnsRecords = @(); DnsError = '' }
     if (-not $Holder) { return $result }
     $hostName = $Holder.ToLowerInvariant()
     $result.InDcInventory = (@($Context.Environment.DomainControllers | Where-Object { $_.HostName -eq $hostName }).Count -gt 0)
     try {
-        $null = Resolve-DnsName -Name $hostName -Type A_AAAA -DnsOnly -QuickTimeout -ErrorAction Stop
+        $result.DnsRecords = @(Resolve-DnsName -Name $hostName -Type A_AAAA -DnsOnly -QuickTimeout -ErrorAction Stop)
         $result.ResolvesInDns = $true
     }
-    catch { $result.ResolvesInDns = $false }
+    catch { $result.ResolvesInDns = $false; $result.DnsError = (Get-ErrorSummary -ErrorRecord $_) }
     if (Test-FullLanguageMode) { $result.LdapBind = Test-LdapBind -Server $hostName }
     else {
         try { $null = Get-ADRootDSE -Server $hostName -ErrorAction Stop; $result.LdapBind = $true } catch { $result.LdapBind = $false }
@@ -113,12 +113,14 @@ function Get-FsmoRoleHolders {
     catch { Write-CollectorLog -Context $Context -Level WARN -Module 'FSMO' -Message ('netdom query fsmo: ' + (Get-ErrorSummary -ErrorRecord $_)) }
 
     $checked = @{}
+    $rawRoles = @()
     foreach ($role in $roles) {
         $details = @()
         $status = 'Success'
         $ownerValue = ''
+        $ownerError = ''
         try { $ownerValue = Get-FsmoOwnerValue -ObjectDN $role.ObjectDN -Server $role.Server }
-        catch { $status = 'Partial'; $details += ('fSMORoleOwner: ' + (Get-ErrorSummary -ErrorRecord $_)) }
+        catch { $status = 'Partial'; $ownerError = (Get-ErrorSummary -ErrorRecord $_); $details += ('fSMORoleOwner: ' + $ownerError) }
 
         $orphaned = (Test-FsmoOwnerOrphaned -Value $ownerValue) -or (Test-FsmoOwnerOrphaned -Value $role.Holder)
         $holderKey = ([string]$role.Holder).ToLowerInvariant()
@@ -145,6 +147,11 @@ function Get-FsmoRoleHolders {
             if ($locator -like 'Mismatch*') { $health = 'Warning'; $details += 'DC locator returned a different PDC' }
         }
         if ($status -ne 'Success' -and $health -eq 'Healthy') { $health = 'NotAssessed' }
+        $rawRoles += [ordered]@{
+            Role = $role.Role; Scope = $role.Scope; Domain = $role.Domain; HolderReported = $role.Holder; HolderSource = $role.Source
+            RoleObjectDN = $role.ObjectDN; QueryServer = $role.Server; fSMORoleOwner = $ownerValue; fSMORoleOwnerError = $ownerError
+            HolderChecks = $checks; PdcLocator = $locator
+        }
 
         New-CollectorRecord -Context $Context -Source ($role.Source + '; Get-ADObject (fSMORoleOwner)') -CollectionStatus $status -Domain $role.Domain -SourceServer $role.Server -Data ([ordered]@{
                 Role             = $role.Role
@@ -160,6 +167,7 @@ function Get-FsmoRoleHolders {
                 HealthStatus     = $health
             }) -Detail ($details -join '; ')
     }
+    Add-RawJsonEvidence -Context $Context -RelativePath 'FSMO-Role-Objects.json' -InputObject @($rawRoles) -Source 'Get-ADForest; Get-ADDomain; Get-ADObject (fSMORoleOwner); Resolve-DnsName; LDAP bind' -Module 'FSMO'
 }
 
 Export-ModuleMember -Function Get-FsmoOwnerValue, ConvertFrom-NltestDsGetDc, Test-FsmoHolder, Get-FsmoRoleHolders

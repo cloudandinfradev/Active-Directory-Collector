@@ -115,6 +115,7 @@ function Get-BackupMetadata {
     }
     catch { Add-CollectionIssue -Context $Context -Module 'Backup' -Operation 'repadmin /showbackup' -Severity Warning -Message 'repadmin /showbackup failed' -ErrorRecord $_ }
 
+    $rawMetadata = @()
     foreach ($target in @(Get-NamingContextTargets -Context $Context)) {
         $repadmin = $repadminByNc[$target.NamingContext.ToLowerInvariant()]
         $repadminUtc = $null
@@ -122,6 +123,7 @@ function Get-BackupMetadata {
         try {
             $metadata = Get-ADReplicationAttributeMetadata -Object $target.NamingContext -Server $target.Server -Properties 'dSASignature' -ErrorAction Stop |
                 Where-Object { [string]$_.AttributeName -eq 'dSASignature' } | Select-Object -First 1
+            $rawMetadata += [ordered]@{ NamingContext = $target.NamingContext; QueriedServer = $target.Server; Metadata = $metadata; Error = '' }
             $last = Get-PropertyValue -InputObject $metadata -Name 'LastOriginatingChangeTime'
             $version = Get-PropertyValue -InputObject $metadata -Name 'Version'
             $days = ''
@@ -149,6 +151,7 @@ function Get-BackupMetadata {
         }
         catch {
             $status = Get-ErrorCollectionStatus -ErrorRecord $_
+            $rawMetadata += [ordered]@{ NamingContext = $target.NamingContext; QueriedServer = $target.Server; Metadata = $null; Error = (Get-ErrorSummary -ErrorRecord $_) }
             $days = ''
             $source = 'Get-ADReplicationAttributeMetadata (dSASignature)'
             if ($repadminUtc -is [datetime]) {
@@ -168,6 +171,8 @@ function Get-BackupMetadata {
                 }) -Detail (Get-ErrorSummary -ErrorRecord $_)
         }
     }
+
+    Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationAttributeMetadata-dSASignature.json' -InputObject @($rawMetadata) -Source 'Get-ADReplicationAttributeMetadata -Properties dSASignature (per naming context)' -Module 'Backup'
 
     New-CollectorRecord -Context $Context -Source 'Not assessed' -CollectionStatus 'NotApplicable' -Data ([ordered]@{
             RecordType   = 'ThirdPartyBackup'

@@ -39,6 +39,7 @@ function Get-SiteInventory {
 
     $server = $Context.Environment.DiscoveryServer
     $sites = @(Get-ADReplicationSite -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)
+    Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationSite.json' -InputObject @($sites) -Source ('Get-ADReplicationSite -Filter * -Properties * -Server ' + $server) -Module 'SitesSubnets'
     $links = @()
     try { $links = @(Get-ADReplicationSiteLink -Filter '*' -Properties 'SitesIncluded' -Server $server -ErrorAction Stop) }
     catch { Write-CollectorLog -Context $Context -Level WARN -Module 'SitesSubnets' -Message ('Site links for the site cross-reference: ' + (Get-ErrorSummary -ErrorRecord $_)) }
@@ -118,6 +119,7 @@ function Get-SubnetInventory {
 
     $server = $Context.Environment.DiscoveryServer
     $subnets = @(Get-ADReplicationSubnet -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)
+    Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationSubnet.json' -InputObject @($subnets) -Source ('Get-ADReplicationSubnet -Filter * -Properties * -Server ' + $server) -Module 'SitesSubnets'
     $normalised = @()
     foreach ($subnet in $subnets) {
         $siteName = Get-RdnValue -DistinguishedName ([string](Get-PropertyValue -InputObject $subnet -Name 'Site')) -Index 0
@@ -187,6 +189,7 @@ function Get-SiteLinkInventory {
     $server = $Context.Environment.DiscoveryServer
     $root = $Context.Environment.ForestRootDomain
     $links = @(Get-ADReplicationSiteLink -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)
+    Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationSiteLink.json' -InputObject @($links) -Source ('Get-ADReplicationSiteLink -Filter * -Properties * -Server ' + $server) -Module 'SitesSubnets'
     foreach ($link in $links) {
         $options = Get-PropertyValue -InputObject $link -Name 'Options'
         if ($null -eq $options) { $options = Get-PropertyValue -InputObject $link -Name 'options' }
@@ -215,7 +218,9 @@ function Get-SiteLinkInventory {
     }
 
     try {
-        foreach ($bridge in @(Get-ADReplicationSiteLinkBridge -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)) {
+        $bridges = @(Get-ADReplicationSiteLinkBridge -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)
+        Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationSiteLinkBridge.json' -InputObject @($bridges) -Source ('Get-ADReplicationSiteLinkBridge -Filter * -Properties * -Server ' + $server) -Module 'SitesSubnets'
+        foreach ($bridge in $bridges) {
             New-CollectorRecord -Context $Context -Source 'Get-ADReplicationSiteLinkBridge' -Domain $root -SourceServer $server -Data ([ordered]@{
                     RecordType                 = 'SiteLinkBridge'
                     Name                       = [string]$bridge.Name
@@ -233,6 +238,7 @@ function Get-SiteLinkInventory {
     $transportDN = 'CN=IP,CN=Inter-Site Transports,CN=Sites,' + $Context.Environment.ConfigurationNC
     try {
         $transport = Get-ADObject -Identity $transportDN -Properties 'options' -Server $server -ErrorAction Stop
+        Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADObject-IPTransport.json' -InputObject $transport -Source ('Get-ADObject ' + $transportDN + ' -Properties options -Server ' + $server) -Module 'SitesSubnets'
         $transportOptions = Get-PropertyValue -InputObject $transport -Name 'options'
         $bridgesRequired = ($null -ne $transportOptions -and ([long]$transportOptions -band 2) -ne 0)
         New-CollectorRecord -Context $Context -Source 'Get-ADObject (CN=IP,CN=Inter-Site Transports)' -Domain $root -SourceServer $server -Data ([ordered]@{
