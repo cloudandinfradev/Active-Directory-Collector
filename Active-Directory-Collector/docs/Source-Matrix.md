@@ -13,7 +13,7 @@ file, the sources actually used and whether a fallback was used.
 | 04-UPN-SPN-Suffixes.csv | ForestDomain | Get-ADForest | none | |
 | 05-Domain-Controllers.csv | DomainControllers | Get-ADDomainController -Filter *, Get-ADComputer, CIM Win32_OperatingSystem / Win32_Service / Win32_Share | LDAP (primaryGroupID 516/521) when AD Web Services fail; OS details from AD when CIM fails; server objects found only in the Sites container are listed as observations | |
 | 06-FSMO-Role-Holders.csv | FSMO | `fSMORoleOwner` of each role object (Get-ADObject), Get-ADForest, Get-ADDomain | none | `netdom-query-fsmo.txt`, `nltest-dsgetdc-<domain>-pdc.txt` |
-| 07-Trusts-Full.csv | Trusts | Get-ADTrust -Properties *, `nltest /server:<DC> /sc_query:<domain>` | none (a secure channel that cannot be queried is a collection status) | `nltest-domain-trusts.txt`, `nltest-sc_query\<DC>-<domain>.txt` |
+| 07-Trusts-Full.csv | Trusts | Get-ADTrust -Properties *, `nltest /server:<DC> /sc_query:<domain>` | none (a secure channel that cannot be queried is a collection status) | `Get-ADTrust\<domain>.json`, `nltest-domain-trusts.txt`, `nltest-sc_query\<DC>-<domain>.txt` |
 | 08-Sites.csv | SitesSubnets | Get-ADReplicationSite | none | |
 | 09-Subnets.csv | SitesSubnets | Get-ADReplicationSubnet; DC address to subnet mapping | none | |
 | 10-Site-Links.csv | SitesSubnets | Get-ADReplicationSiteLink, Get-ADReplicationSiteLinkBridge, IP transport options | none | `repadmin-bridgeheads.txt`, `repadmin-istg.txt` |

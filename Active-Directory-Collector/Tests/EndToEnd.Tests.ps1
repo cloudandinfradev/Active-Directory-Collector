@@ -117,6 +117,17 @@ Describe 'Full collection against the synthetic forest' {
         ($trusts | Where-Object { $_.SourceDomain -eq 'child.example.local' }).TrustCategory | Should -Be 'ParentChild'
     }
 
+    It 'keeps the raw Get-ADTrust output as JSON for each domain' {
+        foreach ($domain in @('example.local', 'child.example.local')) {
+            $entry = $manifest.Files | Where-Object { $_.File -eq ('Raw-Evidence/Get-ADTrust/' + $domain + '.json') }
+            $entry.Status | Should -Be 'Success'
+            $raw = @(Get-Content -LiteralPath (Join-Path -Path $folder -ChildPath ('Raw-Evidence\Get-ADTrust\' + $domain + '.json')) -Raw | ConvertFrom-Json)
+            $raw.Count | Should -BeGreaterThan 0
+        }
+        $root = @(Get-Content -LiteralPath (Join-Path -Path $folder -ChildPath 'Raw-Evidence\Get-ADTrust\example.local.json') -Raw | ConvertFrom-Json)
+        ($root | Where-Object { $_.Target -eq 'partner.example' }).TrustAttributes | Should -Be 4
+    }
+
     It 'reports trust source domains as DNS names even though Get-ADTrust returns a DN' {
         $trusts = Import-EvidenceCsv '07-Trusts-Full.csv'
         @($trusts | Where-Object { $_.SourceDomain -match '^DC=' -or $_.RelationshipKey -match 'dc=' }).Count | Should -Be 0
