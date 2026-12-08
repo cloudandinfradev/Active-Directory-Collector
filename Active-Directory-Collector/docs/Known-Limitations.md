@@ -1,0 +1,67 @@
+# Known limitations
+
+## Scope
+
+- **Security checks are not in v1.** The Appendix D security checks of the plan (privileged
+  groups, Kerberos delegation, stale accounts, GPO security settings and similar) are out of
+  scope for this version.
+- **Collection, not remediation.** The collector reports state. It never repairs, resyncs,
+  resets or reconfigures anything, so it cannot confirm that a broken trust or replication
+  link would recover.
+- **Trust validation uses `nltest /sc_query` only.** This reports the last known secure
+  channel state from each DC of the source domain. A live verification (`/sc_verify`,
+  `netdom trust /verify`) is deliberately not used because it can reset the channel. An
+  outbound-only or external trust whose secure channel was never used can show an error
+  that does not mean the trust is broken.
+- **Public DNS resolvers are not interrogated.** A public resolver configured on a DC is
+  reported as an observation in `22-DC-DNS-Client-Settings.csv`, but no query is sent to it.
+- **Third-party backup products are not assessed.** AD-aware backup state comes from the
+  `dSASignature` metadata (which any AD-aware backup updates), `repadmin /showbackup`, local
+  `wbadmin` and the Microsoft-Windows-Backup event log. Product-specific checks are recorded
+  as NotAssessed.
+
+## Health thresholds (assumptions)
+
+These thresholds are applied to the `HealthStatus` columns. They are reasonable defaults,
+not values from a standard, and may need tuning:
+
+- **Backup:** older than 7 days is Warning; at or beyond the tombstone lifetime is Critical;
+  a `dSASignature` version of 1 or less (never backed up) is Warning.
+- **Tombstone risk:** time since the last successful replication at or beyond half the
+  tombstone lifetime is Approaching; at or beyond the lifetime is Exceeds.
+- **LDAPS certificate:** fewer than 30 days remaining is Warning; expired is Critical.
+- **Backup event IDs:** the Microsoft-Windows-Backup/Operational success and failure event
+  IDs (`Modules\Backup.psm1`) still need to be confirmed against a live system.
+
+## Data sources
+
+- **dcdiag output is only parsed in English.** On a host with another UI language the dcdiag
+  output is kept as raw evidence and the rows are marked `ParseStatus = NotParsed`.
+  `repadmin /replsummary` parsing is also English only; `repadmin /showrepl /csv` is mapped
+  by column position, so it works in any language.
+- **dfsrmig runs only on a Domain Controller.** On a member server the SYSVOL mechanism is
+  decided from `msDFSR-Flags` and the presence of the DFSR and FRS SYSVOL objects in AD.
+  `dfsrmig` reports the state of the current domain only, so other domains always use AD.
+- **Windows Server Backup is checked locally only.** `wbadmin get versions` runs on the
+  execution host. Other DCs are covered by their Backup event log and the AD metadata.
+- **The CIM fallback for DNS is partial.** Without the DnsServer module, root hints and
+  DNSSEC settings are NotAvailable and the replication scope of zones is not reported.
+- **Get-DnsServer full output is not saved.** `dnscmd /info` and `/enumzones` are kept as
+  the raw DNS evidence instead.
+- **Remote CIM is needed for per-DC host data.** If WinRM and DCOM are both blocked (or with
+  `-SkipRemoteCim`), OS details come from the AD computer object, and services, shares,
+  NICs, SYSVOL replicated folder state and the registry time fallback are NotAvailable for
+  that DC.
+
+## Runtime
+
+- **Parallelism is limited to TCP port probes.** dcdiag, CIM and the other per-DC reads run
+  one DC at a time, so a large forest takes longer. `-SkipDcdiag` shortens a run noticeably.
+- **ConstrainedLanguage mode is supported by design but not verified.** In
+  ConstrainedLanguage mode LDAPS certificate inspection, TCP timeouts, the LDAP fallback and
+  native tool timeouts are NotAvailable, and port probes use Test-NetConnection. This path
+  has not been tested on a host under WDAC or AppLocker enforcement.
+- **Tested with mocks, not against a live domain.** The Pester suite runs every collector
+  against a synthetic forest with stubbed AD, DNS, CIM and native tools on Windows
+  PowerShell 5.1. A first run against a lab or production domain should be reviewed
+  (especially `99-Collection-Issues.csv`) before the output is relied on.
