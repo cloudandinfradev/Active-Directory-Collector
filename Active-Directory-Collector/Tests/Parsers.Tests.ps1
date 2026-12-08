@@ -236,7 +236,8 @@ Describe 'nltest and trusts' {
         $trust = [pscustomobject]@{ Target = 'contoso3.local'; Direction = [System.DayOfWeek]::Monday; TrustAttributes = 4; DisallowTransivity = $false; securityIdentifier = $sid; whenCreated = [datetime]::new(2026, 12, 8, 10, 50, 40, [System.DateTimeKind]::Utc); 'msDS-SupportedEncryptionTypes' = $null; PropertyNames = @('Target'); ServicePrincipalNames = @('a', 'b') }
         $json = ConvertTo-TrustRawJson -Trusts @($trust)
         $json | Should -Match '"whenCreated":\s*"2026-12-08T10:50:40Z"'
-        $parsed = @($json | ConvertFrom-Json)
+        # Windows PowerShell 5.1 returns a JSON array as one object: unroll it.
+        $parsed = @($json | ConvertFrom-Json | ForEach-Object { $_ })
         $parsed.Count | Should -Be 1
         $parsed[0].Target | Should -Be 'contoso3.local'
         $parsed[0].Direction | Should -Be 'Monday'

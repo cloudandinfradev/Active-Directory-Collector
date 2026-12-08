@@ -121,10 +121,10 @@ Describe 'Full collection against the synthetic forest' {
         foreach ($domain in @('example.local', 'child.example.local')) {
             $entry = $manifest.Files | Where-Object { $_.File -eq ('Raw-Evidence/Get-ADTrust/' + $domain + '.json') }
             $entry.Status | Should -Be 'Success'
-            $raw = @(Get-Content -LiteralPath (Join-Path -Path $folder -ChildPath ('Raw-Evidence\Get-ADTrust\' + $domain + '.json')) -Raw | ConvertFrom-Json)
+            $raw = @(Get-Content -LiteralPath (Join-Path -Path $folder -ChildPath ('Raw-Evidence\Get-ADTrust\' + $domain + '.json')) -Raw | ConvertFrom-Json | ForEach-Object { $_ })
             $raw.Count | Should -BeGreaterThan 0
         }
-        $root = @(Get-Content -LiteralPath (Join-Path -Path $folder -ChildPath 'Raw-Evidence\Get-ADTrust\example.local.json') -Raw | ConvertFrom-Json)
+        $root = @(Get-Content -LiteralPath (Join-Path -Path $folder -ChildPath 'Raw-Evidence\Get-ADTrust\example.local.json') -Raw | ConvertFrom-Json | ForEach-Object { $_ })
         ($root | Where-Object { $_.Target -eq 'partner.example' }).TrustAttributes | Should -Be 4
     }
 
