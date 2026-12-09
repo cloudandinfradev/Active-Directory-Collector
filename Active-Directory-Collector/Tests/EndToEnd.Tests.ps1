@@ -76,7 +76,7 @@ Describe 'Full collection against the synthetic forest' {
         $metadata.Forest | Should -Be 'example.local'
         $metadata.ExitCode | Should -Be 1
         $metadata.DomainControllerCount | Should -Be 4
-        @($metadata.Sections).Count | Should -Be 24
+        @($metadata.Sections).Count | Should -Be 25
     }
 
     It 'inventories the forest and both domains' {
@@ -90,6 +90,20 @@ Describe 'Full collection against the synthetic forest' {
         @($dcs | Where-Object { $_.DiscoverySource -eq 'Get-ADDomainController' }).Count | Should -Be 4
         @($dcs | Where-Object { $_.DiscoverySource -eq 'Sites container only' -and $_.Name -eq 'OLDDC' }).Count | Should -Be 1
         ($dcs | Where-Object { $_.Name -eq 'CDC01' }).CimStatus | Should -Be 'AccessDenied'
+    }
+
+    It 'reports the stale DC metadata left by OLDDC and suggests the cleanup without running it' {
+        $stale = Import-EvidenceCsv '25-Stale-DC-Metadata.csv'
+        $old = $stale | Where-Object { $_.CheckType -eq 'DomainController' -and $_.Name -eq 'OLDDC' }
+        $old.Finding | Should -Be 'OrphanedNtdsSettings'
+        $old.HealthStatus | Should -Be 'Warning'
+        $old.SuggestedCleanup | Should -Match 'metadata cleanup'
+        @($stale | Where-Object { $_.CheckType -eq 'DomainController' -and $_.Name -in @('DC01', 'DC02', 'RODC01', 'CDC01') -and $_.HealthStatus -ne 'Healthy' }).Count | Should -Be 0
+        $old.Source | Should -Match 'Replication section'
+        @($stale | Where-Object { $_.CheckType -eq 'DnsRecord' -and $_.Finding -eq 'StaleDsaCname' }).Count | Should -Be 1
+        @($stale | Where-Object { $_.CheckType -eq 'SysvolMember' -and $_.Name -eq 'OLDDC' }).Count | Should -Be 1
+        ($stale | Where-Object { $_.CheckType -eq 'FsmoRole' }).Finding | Should -Be 'OrphanedFsmoRole'
+        Should -Invoke -ModuleName NativeTools -CommandName Invoke-NativeProcess -Times 0 -Exactly -ParameterFilter { $FilePath -like '*ntdsutil*' -or (@($Arguments) -join ' ') -match '/recorddelete|/zonedelete' } -Scope Describe
     }
 
     It 'flags the orphaned Infrastructure Master in the child domain' {
@@ -132,7 +146,7 @@ Describe 'Full collection against the synthetic forest' {
         $expected = @('PreFlight-Host.json', 'PreFlight-AD.json', 'Get-ADForest.json', 'Get-ADDomain/*.json', 'Get-ADDomainController/*.json', 'DC-Details/*.json',
             'Sites-Server-Objects.json', 'FSMO-Role-Objects.json', 'Get-ADReplicationSite.json', 'Get-ADReplicationSubnet.json', 'Get-ADReplicationSiteLink.json',
             'ReplPartners/*.json', 'Get-ADReplicationAttributeMetadata-dSASignature.json', 'Get-ADOptionalFeature.json', 'Get-ADObject-DirectoryService.json',
-            'DNS/*.json', 'DnsLocator/*.json', 'SYSVOL/*.json', 'DC-Port-Checks.json')
+            'DNS/*.json', 'DnsLocator/*.json', 'SYSVOL/*.json', 'DC-Port-Checks.json', 'StaleMetadata/*.json')
         foreach ($pattern in $expected) {
             @($manifest.Files | Where-Object { $_.File -like ('Raw-Evidence/' + $pattern) -and $_.Status -eq 'Success' }).Count | Should -BeGreaterThan 0 -Because $pattern
         }

@@ -14,7 +14,7 @@ BeforeAll {
     $packageRoot = Get-TestPackageRoot
     $modularScript = Join-Path -Path $packageRoot -ChildPath 'Start-ActiveDirectoryCollector.ps1'
     $moduleNames = @('Logging', 'Core', 'NativeTools', 'Export', 'DomainControllers', 'PreFlight', 'ForestDomain', 'FSMO', 'Trusts',
-        'SitesSubnets', 'Replication', 'Diagnostics', 'Backup', 'SysvolTime', 'DNS')
+        'SitesSubnets', 'Replication', 'Diagnostics', 'Backup', 'SysvolTime', 'DNS', 'StaleMetadata')
 
     $buildFolder = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ('advc-bundle-' + [guid]::NewGuid().ToString('N'))
     $bundlePath = Join-Path -Path $buildFolder -ChildPath 'Start-ActiveDirectoryCollector.ps1'

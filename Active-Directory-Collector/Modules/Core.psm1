@@ -22,7 +22,7 @@ $script:HealthStatusValues = @('Healthy', 'Observation', 'Warning', 'Critical', 
 $script:SectionKeys = @('PreFlight', 'Forests', 'Domains', 'Suffixes', 'DomainControllers', 'FSMORoles', 'Trusts',
     'Sites', 'Subnets', 'SiteLinks', 'Replication', 'DCDiag', 'BackupMetadata', 'RecycleBin', 'Tombstone',
     'DNSServers', 'DNSForwarders', 'DNSZones', 'ConditionalFwds', 'Sysvol', 'TimeConfig', 'DCDnsClient',
-    'DCLocatorChecks', 'PortChecks')
+    'DCLocatorChecks', 'PortChecks', 'StaleMetadata')
 
 function Get-CollectorVersion {
     <# .SYNOPSIS Returns the collector version string. #>

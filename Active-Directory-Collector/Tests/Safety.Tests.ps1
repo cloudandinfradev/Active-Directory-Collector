@@ -83,6 +83,9 @@ Describe 'Native tool allow-list' {
         @{ Tool = 'netdom'; Line = 'trust example.local /d:partner.example /verify' }
         @{ Tool = 'netdom'; Line = 'resetpwd /s:dc01' }
         @{ Tool = 'ntdsutil'; Line = 'snapshot' }
+        @{ Tool = 'ntdsutil'; Line = 'metadata cleanup' }
+        @{ Tool = 'ntdsutil'; Line = 'roles' }
+        @{ Tool = 'dnscmd'; Line = 'dc01 /recorddelete example.local olddc A' }
         @{ Tool = 'cmd'; Line = '/c whoami' }
         @{ Tool = 'repadmin'; Line = '/showrepl dc01&calc' }
         @{ Tool = 'repadmin'; Line = '/showrepl dc01|more' }

@@ -24,6 +24,10 @@ The collector is strictly read-only.
   trust verification methods are never used, because they can reset or repair a channel.
 - A static safety lint (run by the tests) parses every script and fails the build if a
   prohibited command, method, switch or download appears anywhere in the package.
+- Stale DC metadata and orphaned DCs are reported, never cleaned up. `25-Stale-DC-Metadata.csv`
+  suggests the cleanup for each finding (metadata cleanup, DNS record deletion, FSMO role
+  transfer or seizure) for an administrator to review and carry out. `ntdsutil` is not in
+  the allow-list and `dnscmd /recorddelete` is prohibited.
 
 ## Prerequisites
 
@@ -100,7 +104,7 @@ The collector never changes the execution policy.
 | `-Quiet` | off | Hide the console progress lines and progress bars (logs and evidence are unchanged). |
 
 While it runs, the collector prints a timestamped line for each step: pre-flight checks, each
-collection area (`[n/23]`) with its row count, status and duration, and each DC it is working
+collection area (`[n/24]`) with its row count, status and duration, and each DC it is working
 on. A progress bar shows the overall area, the current DC and how long a native tool such as
 dcdiag or repadmin has been running. dcdiag is the slowest step, typically a few minutes per DC.
 
@@ -123,7 +127,7 @@ dcdiag or repadmin has been running. dcdiag is the slowest step, typically a few
 |---|---|
 | `00-Collection-Metadata.json` | Run metadata: host, identity, versions, parameters, per-section status. |
 | `01-PreFlight-Results.csv` | Pre-flight checks and their PASS / WARN / FAIL / INFO result. |
-| `02` to `24` | One CSV per area: forest, domains, suffixes, DCs, FSMO, trusts, sites, subnets, site links, replication, dcdiag, backup, Recycle Bin, tombstone, DNS servers, forwarders, zones, conditional forwarders, SYSVOL, time, DC DNS client, DC locator SRV checks, ports and LDAPS. |
+| `02` to `25` | One CSV per area: forest, domains, suffixes, DCs, FSMO, trusts, sites, subnets, site links, replication, dcdiag, backup, Recycle Bin, tombstone, DNS servers, forwarders, zones, conditional forwarders, SYSVOL, time, DC DNS client, DC locator SRV checks, ports and LDAPS, stale DC metadata and orphaned DCs. |
 | `98-Collection-Sources.csv` | Primary and fallback source per file, and whether a fallback was used. |
 | `99-Collection-Issues.csv` | Every problem met during collection. |
 | `Raw-Evidence\` | Unmodified native tool output (repadmin, dcdiag, nltest, w32tm, dfsrmig, dnscmd, netdom, whoami). |
@@ -139,6 +143,22 @@ without BOM. Dates are ISO 8601 UTC.
 `Partial`, `AccessDenied`, `NotAvailable`, `Failed`, `NotApplicable` or `NotTested`.
 Areas that assess health also have a `HealthStatus` column: `Healthy`, `Observation`,
 `Warning`, `Critical`, `NotAssessed` or `NotApplicable`.
+
+### Stale DC metadata and orphaned DCs
+
+`25-Stale-DC-Metadata.csv` compares what AD says exists with what is live. The `CheckType`
+column says what each row is about:
+
+| CheckType | What is compared | Typical findings |
+|---|---|---|
+| `DomainController` | One row per DC identity found in any source: the discovered DCs (Get-ADDomainController), DC computer accounts (Get-ADComputer: primaryGroupID 516/521, `PasswordLastSet`, `lastLogonTimestamp`, `serverReferenceBL`, and every computer in OU=Domain Controllers), server and NTDS Settings objects under CN=Sites, and replication partners. Each is resolved in DNS and probed on TCP 389 and 135, and its last successful replication is compared with the tombstone lifetime. | `OrphanedNtdsSettings`, `EmptyServerObject`, `DcAccountWithoutNtdsSettings`, `NonDcAccountInDcOu`, `UnknownReplicationPartner`, `TombstoneLifetimeExceeded`, `LikelyOrphanedDc`, `Unreachable`, `StaleComputerAccount` |
+| `FsmoRole` | FSMO roles whose owner is deleted, not found in any source, or flagged above. | `OrphanedFsmoRole`, `FsmoRoleOnStaleDc` |
+| `DnsRecord` / `DnsZone` | DC locator records read with Get-DnsServerResourceRecord: `_msdcs` DSA GUID CNAMEs against the NTDS Settings objectGUIDs of live DCs, SRV and NS targets against live DC names, zone apex, `gc`, DomainDnsZones and ForestDnsZones addresses against live DC addresses, and host records of flagged DCs. One `DnsZone` row per zone checked. | `StaleDsaCname`, `StaleSrvRecord`, `StaleNsRecord`, `StaleHostRecord`, `StaleLocatorAddressRecord`, `NonDcNsRecord`, `NonDcAddressAtZoneApex` |
+| `SysvolMember` / `SysvolMembers` | DFSR (`msDFSR-Member`) and FRS (`nTFRSMember`) SYSVOL members whose computer reference is missing, deleted or not a live DC. | `StaleSysvolMember`, `SysvolMemberWithoutComputer` |
+
+Every flagged row has a `SuggestedCleanup` text. Nothing is changed: confirm a DC is
+permanently gone before following any of them. The evidence is kept under
+`Raw-Evidence\StaleMetadata\`.
 
 See [docs/Source-Matrix.md](docs/Source-Matrix.md) for the primary and fallback source of
 every file, and [docs/Known-Limitations.md](docs/Known-Limitations.md) for what is not
@@ -187,6 +207,7 @@ The `Tests` folder holds a Pester 5 suite that never contacts a directory: every
 CIM, event log, DNS lookup, TCP and native-tool call is a stub or a mock. It includes:
 
 - the static safety lint and allow-list refusal tests,
+- the stale DC metadata rules (DC identities, DNS records, SYSVOL members) and their fallbacks,
 - parser tests for dcdiag, repadmin, nltest, w32tm and dfsrmig output,
 - fallback tests (LDAP when AD Web Services are down, CIM when the DnsServer module is missing),
 - an end-to-end run of the start script against a synthetic forest (`example.local`).

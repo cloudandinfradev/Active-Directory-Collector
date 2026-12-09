@@ -39,7 +39,7 @@ $ErrorActionPreference = 'Stop'
 
 $packageRoot = Split-Path -Path $PSScriptRoot -Parent
 $moduleOrder = @('Logging', 'Core', 'NativeTools', 'Export', 'DomainControllers', 'PreFlight', 'ForestDomain', 'FSMO', 'Trusts',
-    'SitesSubnets', 'Replication', 'Diagnostics', 'Backup', 'SysvolTime', 'DNS')
+    'SitesSubnets', 'Replication', 'Diagnostics', 'Backup', 'SysvolTime', 'DNS', 'StaleMetadata')
 $modulePrefix = 'ADVC.'
 $beginMarker = '# region ModuleImport'
 $endMarker = '# endregion ModuleImport'

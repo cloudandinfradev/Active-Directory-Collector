@@ -195,9 +195,9 @@ Describe 'Export' {
 
     It 'every contract has unique numbered files and keys' {
         $definitions = @(Get-EvidenceFileDefinitions)
-        $definitions.Count | Should -Be 24
-        @($definitions | ForEach-Object { $_.File } | Sort-Object -Unique).Count | Should -Be 24
-        @($definitions | ForEach-Object { $_.Key } | Sort-Object -Unique).Count | Should -Be 24
+        $definitions.Count | Should -Be 25
+        @($definitions | ForEach-Object { $_.File } | Sort-Object -Unique).Count | Should -Be 25
+        @($definitions | ForEach-Object { $_.Key } | Sort-Object -Unique).Count | Should -Be 25
         foreach ($d in $definitions) { $d.File | Should -Match '^\d{2}-.+\.csv$' }
         $keys = @(Get-CollectionSectionKeys)
         foreach ($d in $definitions) { $keys | Should -Contain $d.Key }

@@ -6,7 +6,8 @@
 .DESCRIPTION
     Runs pre-flight validation, shows a PASS / WARN / FAIL summary, asks for confirmation
     and then collects forest, domain, Domain Controller, FSMO, trust, site, replication,
-    DCDiag, backup, SYSVOL, time and DNS evidence. Each area is exported to its own
+    DCDiag, backup, SYSVOL, time and DNS evidence, and reports stale DC metadata and
+    orphaned DCs (report only: cleanup steps are suggested, never run). Each area is exported to its own
     numbered CSV file; raw native-tool output is kept under Raw-Evidence; a manifest with
     SHA-256 hashes and a collection log are written; the folder is then compressed.
 
@@ -87,7 +88,7 @@ if (-not $Quiet) {
 # region ModuleImport (Build\Build-SingleScript.ps1 replaces this region with the bundled modules)
 $modulePath = Join-Path -Path $PSScriptRoot -ChildPath 'Modules'
 foreach ($moduleName in @('Logging', 'Core', 'NativeTools', 'Export', 'DomainControllers', 'PreFlight', 'ForestDomain', 'FSMO', 'Trusts',
-        'SitesSubnets', 'Replication', 'Diagnostics', 'Backup', 'SysvolTime', 'DNS')) {
+        'SitesSubnets', 'Replication', 'Diagnostics', 'Backup', 'SysvolTime', 'DNS', 'StaleMetadata')) {
     Import-Module -Name (Join-Path -Path $modulePath -ChildPath ($moduleName + '.psm1')) -DisableNameChecking -ErrorAction Stop -Verbose:$false
 }
 # endregion ModuleImport
@@ -153,6 +154,7 @@ function Invoke-CollectionSections {
         @{ Section = 'ConditionalFwds'; Module = 'DNS'; Name = 'Conditional forwarders'; Script = { Get-ConditionalForwarderInventory -Context $Context } }
         @{ Section = 'DCLocatorChecks'; Module = 'DNS'; Name = 'DC locator SRV records'; Script = { Get-DcLocatorChecks -Context $Context } }
         @{ Section = 'PortChecks'; Module = 'DomainControllers'; Name = 'DC ports and LDAPS certificates'; Script = { Test-DomainControllerPorts -Context $Context } }
+        @{ Section = 'StaleMetadata'; Module = 'StaleMetadata'; Name = 'Stale DC metadata and orphaned DCs (report only)'; Script = { Get-StaleDcMetadata -Context $Context } }
     )
     $index = 0
     foreach ($s in $sections) {
