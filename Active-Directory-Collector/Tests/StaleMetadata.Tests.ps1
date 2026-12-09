@@ -148,7 +148,8 @@ Describe 'DNS record rules' {
         @{ Case = 'ignores SRV records that are not DC locator records'; Type = 'SRV'; Name = '_sip._tls'; Fqdn = ''; Data = 'voice.example.local'; Expected = $null }
         @{ Case = 'keeps the DSA CNAME of a live DC'; Type = 'CNAME'; Name = '11111111-1111-4111-8111-111111111111'; Fqdn = ''; Data = 'dc01.example.local.'; Expected = $null }
         @{ Case = 'flags a DSA CNAME whose GUID is not a live DC'; Type = 'CNAME'; Name = '55555555-5555-4555-8555-555555555555'; Fqdn = ''; Data = 'olddc.example.local.'; Expected = 'StaleDsaCname' }
-        @{ Case = 'flags a DSA CNAME of a live GUID that points elsewhere'; Type = 'CNAME'; Name = '11111111-1111-4111-8111-111111111111._msdcs'; Fqdn = ''; Data = 'olddc.example.local.'; Expected = 'DsaCnameTargetMismatch' }
+        @{ Case = 'flags a DSA CNAME of a live GUID that points elsewhere'; Type = 'CNAME'; Name = '11111111-1111-4111-8111-111111111111._msdcs'; Fqdn = ''; Data = 'dc99.example.local.'; Expected = 'DsaCnameTargetMismatch' }
+        @{ Case = 'flags the DSA CNAME of a live GUID whose DC is flagged as stale'; Type = 'CNAME'; Name = '11111111-1111-4111-8111-111111111111'; Fqdn = ''; Data = 'olddc.example.local.'; Expected = 'DsaCnameOfStaleDc' }
         @{ Case = 'keeps an NS record of a live DC'; Type = 'NS'; Name = '@'; Fqdn = ''; Data = 'dc02.example.local.'; Expected = $null }
         @{ Case = 'flags an NS record of a stale DC'; Type = 'NS'; Name = '@'; Fqdn = ''; Data = 'olddc.example.local.'; Expected = 'StaleNsRecord' }
         @{ Case = 'notes an NS record of a server that is not a DC'; Type = 'NS'; Name = '@'; Fqdn = ''; Data = 'ns1.example.local.'; Expected = 'NonDcNsRecord' }
