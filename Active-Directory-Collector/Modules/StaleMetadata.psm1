@@ -91,6 +91,22 @@ function Test-DeletedObjectReference {
     (Test-FsmoOwnerOrphaned -Value $Value) -or $Value -match 'ADEL:'
 }
 
+function ConvertTo-StaleGuidString {
+    <#
+    .SYNOPSIS
+        Lower-case GUID text from a Guid, a 16-byte array (invocationId and objectGUID read
+        through Get-ADObject or LDAP) or a string. Anything else returns its text.
+    #>
+    [CmdletBinding()]
+    param([AllowNull()] $Value)
+    if ($null -eq $Value) { return '' }
+    $bytes = @($Value)
+    if ($Value -isnot [string] -and $Value -isnot [guid] -and $bytes.Count -eq 16) {
+        try { return (New-Object -TypeName System.Guid -ArgumentList (, [byte[]]$bytes)).ToString().ToLowerInvariant() } catch { }
+    }
+    ([string]$Value).ToLowerInvariant()
+}
+
 function ConvertTo-StaleHostKey {
     <# .SYNOPSIS Lower-case host name without a trailing dot. #>
     [CmdletBinding()]
@@ -222,6 +238,7 @@ function Get-StaleDcAssessment {
             $finding = 'EmptyServerObject'
             $health = 'Observation'
             $details += 'Server object under CN=Sites has no NTDS Settings child (typically left after a demotion or metadata cleanup)'
+            if ($c.Ldap389Reachable -eq $false -and $c.Rpc135Reachable -eq $true) { $details += 'the host still runs (answers on TCP 135) but no longer answers LDAP on 389, consistent with a demoted server' }
             $steps += ('Confirm no DC uses the server object of ' + $display + ', then delete it in Active Directory Sites and Services.')
         }
         elseif ($c.ComputerAccountPresent -and $dcAccount) {
@@ -321,7 +338,8 @@ function Get-StaleDnsRecordAssessment {
         [AllowEmptyCollection()] [string[]]$LiveHosts = @(),
         [AllowEmptyCollection()] [string[]]$LiveAddresses = @(),
         [AllowEmptyCollection()] [string[]]$LiveGuids = @(),
-        [AllowEmptyCollection()] [string[]]$SuspectHosts = @()
+        [AllowEmptyCollection()] [string[]]$SuspectHosts = @(),
+        [AllowEmptyCollection()] [string[]]$DeadHosts = @()
     )
     $target = ConvertTo-StaleHostKey -Value $Data
     $name = $RecordName.ToLowerInvariant()
@@ -354,7 +372,9 @@ function Get-StaleDnsRecordAssessment {
             return [pscustomobject]@{ Finding = 'NonDcNsRecord'; HealthStatus = 'Observation'; Detail = ('NS record names ' + $target + ', which is not a discovered DC: confirm it is a DNS server still in use') }
         }
         { $_ -eq 'A' -or $_ -eq 'AAAA' } {
-            if ($fqdn -and $SuspectHosts -contains $fqdn) { return [pscustomobject]@{ Finding = 'StaleHostRecord'; HealthStatus = 'Warning'; Detail = ('Host record for ' + $fqdn + ', flagged as stale or orphaned in this file') } }
+            # A flagged DC that still answers (a demoted server that runs on) keeps a valid host record.
+            if ($fqdn -and $SuspectHosts -contains $fqdn -and $DeadHosts -contains $fqdn) { return [pscustomobject]@{ Finding = 'StaleHostRecord'; HealthStatus = 'Warning'; Detail = ('Host record for ' + $fqdn + ', flagged as stale or orphaned in this file and not answering') } }
+            if ($fqdn -and $SuspectHosts -contains $fqdn) { return $null }
             if ($LiveAddresses -contains $target) { return $null }
             $label = ($name -split '\.')[0]
             if ($name -eq '@') { return [pscustomobject]@{ Finding = 'NonDcAddressAtZoneApex'; HealthStatus = 'Observation'; Detail = ('Same-as-parent address ' + $target + ' is not an address of a discovered DC (stale DC registration, or a deliberate record)') } }
@@ -592,7 +612,9 @@ function Get-StaleDnsRecordRows {
         [AllowEmptyCollection()] [string[]]$LiveAddresses = @(),
         [AllowEmptyCollection()] [string[]]$LiveGuids = @(),
         [AllowEmptyCollection()] [string[]]$SuspectHosts = @(),
-        [hashtable]$NameByHost = @{}
+        [AllowEmptyCollection()] [string[]]$DeadHosts = @(),
+        [hashtable]$NameByHost = @{},
+        [hashtable]$HostByAddress = @{}
     )
     $environment = $Context.Environment
     $source = 'Get-DnsServerResourceRecord'
@@ -645,7 +667,7 @@ function Get-StaleDnsRecordRows {
             $queries += [pscustomobject]@{ Type = 'A'; Name = '@' }
             $queries += [pscustomobject]@{ Type = 'A'; Name = 'DomainDnsZones' }
             if ($zone.Domain -eq $rootDomain) { $queries += [pscustomobject]@{ Type = 'A'; Name = 'ForestDnsZones' } }
-            foreach ($suspect in @($SuspectHosts | Where-Object { $_ -and $_.EndsWith('.' + $zoneName) })) {
+            foreach ($suspect in @($DeadHosts | Where-Object { $_ -and $_.EndsWith('.' + $zoneName) })) {
                 $label = $suspect.Substring(0, $suspect.Length - $zoneName.Length - 1)
                 $queries += [pscustomobject]@{ Type = 'A'; Name = $label }
             }
@@ -663,7 +685,16 @@ function Get-StaleDnsRecordRows {
                 if (-not $query.Name -or $message -notmatch '9714|does not exist|Failed to get') { $errors += ($query.Type + ' ' + $query.Name + ': ' + $message).Trim() }
             }
         }
-        $flat = @($records | Where-Object { $null -ne $_ } | ForEach-Object { ConvertFrom-StaleDnsRecord -Record $_ })
+        # The same record can come back from more than one query (-Name '@' can return every
+        # record of the type), with its name in either case: keep each record once.
+        $flat = @()
+        $seen = @{}
+        foreach ($item in @($records | Where-Object { $null -ne $_ } | ForEach-Object { ConvertFrom-StaleDnsRecord -Record $_ })) {
+            $key = ($item.Name + '|' + $item.Type + '|' + $item.Data).ToLowerInvariant()
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            $flat += $item
+        }
         # When _msdcs is not delegated, its records sit in the forest root zone: read them in
         # the _msdcs pass only, so each record is assessed once.
         if ($zone.Kind -eq 'Msdcs' -and $suffix) { $flat = @($flat | Where-Object { $_.Name -match '(^|\.)_msdcs$' }) }
@@ -675,7 +706,7 @@ function Get-StaleDnsRecordRows {
         foreach ($record in $flat) {
             $fqdn = $zoneName
             if ($record.Name -and $record.Name -ne '@') { $fqdn = $record.Name + '.' + $zoneName }
-            $assessment = Get-StaleDnsRecordAssessment -RecordType $record.Type -RecordName $record.Name -RecordFqdn $fqdn -Data $record.Data -LiveHosts $LiveHosts -LiveAddresses $LiveAddresses -LiveGuids $LiveGuids -SuspectHosts $SuspectHosts
+            $assessment = Get-StaleDnsRecordAssessment -RecordType $record.Type -RecordName $record.Name -RecordFqdn $fqdn -Data $record.Data -LiveHosts $LiveHosts -LiveAddresses $LiveAddresses -LiveGuids $LiveGuids -SuspectHosts $SuspectHosts -DeadHosts $DeadHosts
             if ($null -eq $assessment) { continue }
             $health = $assessment.HealthStatus
             $detail = $assessment.Detail
@@ -688,7 +719,16 @@ function Get-StaleDnsRecordRows {
             $flagged++
             $zoneHealth = Get-WorseHealth -Current $zoneHealth -Candidate $health
             $relatedHost = $record.Data
-            if ($record.Type -in @('A', 'AAAA')) { $relatedHost = $fqdn }
+            if ($record.Type -in @('A', 'AAAA')) {
+                $relatedHost = (ConvertTo-StaleHostKey -Value $fqdn)
+                if ($HostByAddress.ContainsKey($record.Data) -and -not $NameByHost.ContainsKey($relatedHost)) {
+                    $relatedHost = $HostByAddress[$record.Data]
+                    $detail = $detail + '; the address belongs to ' + $relatedHost
+                }
+            }
+            if ($SuspectHosts -contains $relatedHost -and $DeadHosts -notcontains $relatedHost) {
+                $detail = $detail + '; ' + $relatedHost + ' still answers, so it re-registers its dynamic records: stop the registration there (DNS Server role or Netlogon) before deleting them'
+            }
             $relatedName = ''
             if ($NameByHost.ContainsKey($relatedHost)) { $relatedName = $NameByHost[$relatedHost] }
             $cleanup = 'Once the DC it names is confirmed gone (after metadata cleanup), delete this ' + $record.Type + ' record in DNS Manager on ' + $server + ', zone ' + $zoneName + '. AD-integrated zones replicate the deletion. A record that a live DC registers again was not stale.'
@@ -876,9 +916,9 @@ function Get-StaleDcMetadata {
             if ($null -eq $c) { $c = Find-StaleCandidate -List $list -Name (Get-RdnValue -DistinguishedName $dn -Index 1) }
             $c.NtdsSettingsPresent = $true
             $c.NtdsSettingsDN = $dn
-            $guid = [string](Get-PropertyValue -InputObject $n -Name 'objectGUID')
-            if ($guid) { $c.DsaGuid = $guid.ToLowerInvariant() }
-            $c.InvocationId = ([string](Get-PropertyValue -InputObject $n -Name 'invocationId')).ToLowerInvariant()
+            $guid = ConvertTo-StaleGuidString -Value (Get-PropertyValue -InputObject $n -Name 'objectGUID')
+            if ($guid) { $c.DsaGuid = $guid }
+            $c.InvocationId = ConvertTo-StaleGuidString -Value (Get-PropertyValue -InputObject $n -Name 'invocationId')
             if (Test-DeletedObjectReference -Value $dn) { $c.DeletedReference = $true }
             $c.Sources += 'Sites NTDS Settings'
         }
@@ -1007,10 +1047,15 @@ function Get-StaleDcMetadata {
     $liveGuids = @($assessed | Where-Object { $_.Candidate.InDcInventory -and $_.Candidate.DsaGuid } | ForEach-Object { $_.Candidate.DsaGuid } | Sort-Object -Unique)
     $suspectFindings = @('OrphanedNtdsSettings', 'EmptyServerObject', 'DcAccountWithoutNtdsSettings', 'UnknownReplicationPartner', 'TombstoneLifetimeExceeded', 'LikelyOrphanedDc')
     $suspectHosts = @($assessed | Where-Object { $_.Candidate.HostName -and $suspectFindings -contains $_.Assessment.Finding } | ForEach-Object { $_.Candidate.HostName } | Sort-Object -Unique)
+    $deadHosts = @($assessed | Where-Object { $_.Candidate.HostName -and $suspectFindings -contains $_.Assessment.Finding -and $_.Candidate.Ldap389Reachable -ne $true -and $_.Candidate.Rpc135Reachable -ne $true } | ForEach-Object { $_.Candidate.HostName } | Sort-Object -Unique)
     $nameByHost = @{}
     foreach ($c in $candidates) { if ($c.HostName) { $nameByHost[$c.HostName] = $c.Name } }
+    $hostByAddress = @{}
+    foreach ($probe in @($reachability | Where-Object { $_.Check -eq 'Resolve-DnsName' -and $suspectHosts -contains $_.HostName })) {
+        foreach ($address in @($probe.Addresses)) { if ($address -and $liveAddresses -notcontains $address.ToLowerInvariant()) { $hostByAddress[$address.ToLowerInvariant()] = $probe.HostName } }
+    }
     try {
-        Get-StaleDnsRecordRows -Context $Context -LiveHosts $liveHosts -LiveAddresses $liveAddresses -LiveGuids $liveGuids -SuspectHosts $suspectHosts -NameByHost $nameByHost
+        Get-StaleDnsRecordRows -Context $Context -LiveHosts $liveHosts -LiveAddresses $liveAddresses -LiveGuids $liveGuids -SuspectHosts $suspectHosts -DeadHosts $deadHosts -NameByHost $nameByHost -HostByAddress $hostByAddress
     }
     catch {
         $status = Get-ErrorCollectionStatus -ErrorRecord $_
@@ -1030,7 +1075,7 @@ function Get-StaleDcMetadata {
     }
 }
 
-Export-ModuleMember -Function ConvertTo-StaleUtcDate, Get-StaleAgeDays, Get-WorseHealth, Test-DeletedObjectReference, ConvertTo-StaleHostKey,
+Export-ModuleMember -Function ConvertTo-StaleUtcDate, ConvertTo-StaleGuidString, Get-StaleAgeDays, Get-WorseHealth, Test-DeletedObjectReference, ConvertTo-StaleHostKey,
 New-StaleCandidate, Find-StaleCandidate, Get-StaleDcAssessment, Get-StaleDnsRecordAssessment, ConvertFrom-StaleDnsRecord, Get-StaleDcComputerAccounts,
 Get-StaleSitesObjects, Get-StaleReplicationEvidence, Get-StaleFsmoHolders, Test-StaleCandidateReachability, Get-StaleDnsServerForDomain,
 Get-StaleDnsRecordRows, Get-StaleSysvolMemberRows, Get-StaleDcMetadata

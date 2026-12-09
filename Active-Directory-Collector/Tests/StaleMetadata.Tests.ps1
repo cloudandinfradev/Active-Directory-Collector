@@ -50,6 +50,13 @@ Describe 'Date handling' {
         ConvertTo-IsoUtcString -Value (ConvertTo-StaleUtcDate -Value $Value) | Should -Be $Expected
     }
 
+    It 'turns a 16-byte invocationId into GUID text' {
+        $guid = [guid]'1e8c9fce-b0e2-314e-88c7-4e46a1b0f458'
+        ConvertTo-StaleGuidString -Value $guid.ToByteArray() | Should -Be '1e8c9fce-b0e2-314e-88c7-4e46a1b0f458'
+        ConvertTo-StaleGuidString -Value $guid | Should -Be '1e8c9fce-b0e2-314e-88c7-4e46a1b0f458'
+        ConvertTo-StaleGuidString -Value $null | Should -Be ''
+    }
+
     It 'counts the days since a date' {
         $now = (Get-Date).ToUniversalTime()
         Get-StaleAgeDays -Value $now.AddDays(-90) -NowUtc $now | Should -Be 90
@@ -85,6 +92,13 @@ Describe 'DC assessment rules' {
         $a.HealthStatus | Should -Be 'Critical'
         $a.Detail | Should -Match 'PDCEmulator, RIDMaster'
         $a.SuggestedCleanup | Should -Match '^It holds PDCEmulator, RIDMaster: transfer'
+    }
+
+    It 'notes that a server left with an empty server object still runs' {
+        $c = New-TestCandidate @{ ServerObjectPresent = $true; ResolvesInDns = $true; Ldap389Reachable = $false; Rpc135Reachable = $true }
+        $a = Get-StaleDcAssessment -Candidate $c -TombstoneLifetimeDays 180 -NowUtc $now
+        $a.Finding | Should -Be 'EmptyServerObject'
+        $a.Detail | Should -Match 'consistent with a demoted server'
     }
 
     It 'reports <Finding> as <Health>' -TestCases @(
@@ -138,7 +152,8 @@ Describe 'DNS record rules' {
         $live = @('dc01.example.local', 'dc02.example.local')
         $addresses = @('10.0.0.10', '10.1.0.10')
         $guids = @('11111111-1111-4111-8111-111111111111')
-        $suspects = @('olddc.example.local')
+        $suspects = @('olddc.example.local', 'demoted.example.local')
+        $dead = @('olddc.example.local')
     }
 
     It '<Case>' -TestCases @(
@@ -157,10 +172,11 @@ Describe 'DNS record rules' {
         @{ Case = 'notes a zone apex address that is not a DC'; Type = 'A'; Name = '@'; Fqdn = 'example.local'; Data = '10.0.0.99'; Expected = 'NonDcAddressAtZoneApex' }
         @{ Case = 'flags a gc address that is not a DC'; Type = 'A'; Name = 'gc'; Fqdn = 'gc._msdcs.example.local'; Data = '10.0.0.99'; Expected = 'StaleLocatorAddressRecord' }
         @{ Case = 'flags the host record of a stale DC'; Type = 'A'; Name = 'olddc'; Fqdn = 'olddc.example.local'; Data = '10.0.0.99'; Expected = 'StaleHostRecord' }
+        @{ Case = 'keeps the host record of a flagged server that still answers (demoted, still running)'; Type = 'A'; Name = 'demoted'; Fqdn = 'demoted.example.local'; Data = '10.0.3.4'; Expected = $null }
         @{ Case = 'ignores other host records'; Type = 'A'; Name = 'www'; Fqdn = 'www.example.local'; Data = '10.0.0.80'; Expected = $null }
     ) {
         param($Case, $Type, $Name, $Fqdn, $Data, $Expected)
-        $result = Get-StaleDnsRecordAssessment -RecordType $Type -RecordName $Name -RecordFqdn $Fqdn -Data $Data -LiveHosts $live -LiveAddresses $addresses -LiveGuids $guids -SuspectHosts $suspects
+        $result = Get-StaleDnsRecordAssessment -RecordType $Type -RecordName $Name -RecordFqdn $Fqdn -Data $Data -LiveHosts $live -LiveAddresses $addresses -LiveGuids $guids -SuspectHosts $suspects -DeadHosts $dead
         if ($null -eq $Expected) { $result | Should -BeNullOrEmpty }
         else { $result.Finding | Should -Be $Expected }
     }
@@ -268,6 +284,24 @@ Describe 'Get-StaleDcMetadata with missing sources' {
         $dc02.HealthStatus | Should -Be 'Critical'
         $dc02.Source | Should -Match 'Replication section'
         @($rows | Where-Object { $_.CheckType -eq 'DnsRecord' -and $_.DnsRecordData -eq 'dc02.example.local' }).Count | Should -BeGreaterThan 0
+    }
+
+    It 'does not flag the host record of a demoted server that still runs, and names it on its other records' {
+        Mock -ModuleName StaleMetadata -CommandName Resolve-DnsName -ParameterFilter { $Name -eq 'olddc.example.local' } -MockWith { [pscustomobject]@{ Name = $Name; Type = 'A'; IPAddress = '10.0.0.99' } }
+        Mock -ModuleName StaleMetadata -CommandName Test-TcpPortBatch -MockWith {
+            foreach ($t in $Targets) { [pscustomobject]@{ ComputerName = $t.ComputerName; Port = [int]$t.Port; Reachable = -not ($t.ComputerName -eq 'olddc.example.local' -and [int]$t.Port -eq 389); Method = 'TcpClient'; Detail = '' } }
+        }
+        $context = New-StaleTestContext
+        $rows = @(Get-StaleDcMetadata -Context $context)
+        $old = $rows | Where-Object { $_.CheckType -eq 'DomainController' -and $_.Name -eq 'OLDDC' }
+        $old.Rpc135Reachable | Should -BeTrue
+        $old.Ldap389Reachable | Should -BeFalse
+        $old.Detail | Should -Match 'still answers'
+        @($rows | Where-Object { $_.Finding -eq 'StaleHostRecord' }).Count | Should -Be 0
+        $apex = $rows | Where-Object { $_.Finding -eq 'NonDcAddressAtZoneApex' }
+        $apex.HostName | Should -Be 'olddc.example.local'
+        $apex.Name | Should -Be 'OLDDC'
+        ($rows | Where-Object { $_.Finding -eq 'StaleSrvRecord' } | Select-Object -First 1).Detail | Should -Match 're-registers'
     }
 
     It 'records NotAvailable for the DNS checks without the DnsServer module' {
