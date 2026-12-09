@@ -9,7 +9,7 @@
 
 Import-Module (Join-Path -Path $PSScriptRoot -ChildPath 'Logging.psm1')
 
-$script:CollectorVersion = '1.0.2'
+$script:CollectorVersion = '1.1.0'
 
 # Collection status values (plan section 30, plus NotTested for areas skipped by parameter).
 $script:CollectionStatusValues = @('Success', 'NoData', 'Partial', 'AccessDenied', 'NotAvailable', 'Failed', 'NotApplicable', 'NotTested')
@@ -22,7 +22,7 @@ $script:HealthStatusValues = @('Healthy', 'Observation', 'Warning', 'Critical', 
 $script:SectionKeys = @('PreFlight', 'Forests', 'Domains', 'Suffixes', 'DomainControllers', 'FSMORoles', 'Trusts',
     'Sites', 'Subnets', 'SiteLinks', 'Replication', 'DCDiag', 'BackupMetadata', 'RecycleBin', 'Tombstone',
     'DNSServers', 'DNSForwarders', 'DNSZones', 'ConditionalFwds', 'Sysvol', 'TimeConfig', 'DCDnsClient',
-    'DCLocatorChecks', 'PortChecks')
+    'DCLocatorChecks', 'PortChecks', 'StaleMetadata')
 
 function Get-CollectorVersion {
     <# .SYNOPSIS Returns the collector version string. #>

@@ -15,16 +15,16 @@
 
 $script:PackageRoot = Split-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -Parent
 $script:ModuleNames = @('Logging', 'Core', 'NativeTools', 'Export', 'DomainControllers', 'PreFlight', 'ForestDomain', 'FSMO', 'Trusts',
-    'SitesSubnets', 'Replication', 'Diagnostics', 'Backup', 'SysvolTime', 'DNS')
+    'SitesSubnets', 'Replication', 'Diagnostics', 'Backup', 'SysvolTime', 'DNS', 'StaleMetadata')
 
 $script:StubCommandNames = @('Get-ADRootDSE', 'Get-ADForest', 'Get-ADDomain', 'Get-ADObject', 'Get-ADDomainController', 'Get-ADComputer',
     'Get-ADTrust', 'Get-ADReplicationSite', 'Get-ADReplicationSubnet', 'Get-ADReplicationSiteLink', 'Get-ADReplicationSiteLinkBridge',
     'Get-ADReplicationPartnerMetadata', 'Get-ADReplicationFailure', 'Get-ADReplicationAttributeMetadata', 'Get-ADOptionalFeature',
     'Get-ADDefaultDomainPasswordPolicy', 'Get-ADFineGrainedPasswordPolicy', 'Get-DnsServerForwarder', 'Get-DnsServerRecursion',
     'Get-DnsServerScavenging', 'Get-DnsServerRootHint', 'Get-DnsServerSetting', 'Get-DnsServerZone', 'Get-DnsServerZoneAging',
-    'Get-DnsServerDnsSecZoneSetting')
+    'Get-DnsServerDnsSecZoneSetting', 'Get-DnsServerResourceRecord')
 
-$script:StubParameters = '[CmdletBinding()] param($Identity, $Filter, $LDAPFilter, $Server, $Properties, $SearchBase, $SearchScope, $Target, $Scope, $PartnerType, $Partition, $ComputerName, $Name, $ZoneName, $Object, [switch]$Discover, $DomainName, $Service)'
+$script:StubParameters = '[CmdletBinding()] param($Identity, $Filter, $LDAPFilter, $Server, $Properties, $SearchBase, $SearchScope, $Target, $Scope, $PartnerType, $Partition, $ComputerName, $Name, $ZoneName, $Object, [switch]$Discover, $DomainName, $Service, $RRType)'
 
 function Get-TestPackageRoot { $script:PackageRoot }
 
@@ -131,6 +131,7 @@ function global:New-FakeData {
     )
     @{
         Now = $now; Root = $root; Child = $child; Config = $config; Schema = $schema; Ntds = $ntds; Guids = $guids; DCs = $dcs
+        OldDcGuid = '55555555-5555-4555-8555-555555555555'
         OrphanedInfrastructureOwner = "CN=NTDS Settings\0ADEL:9f1a6c2e-0000-4000-8000-000000000001,CN=OLDCHILD,CN=Servers,CN=HQ,CN=Sites," + $config
     }
 }
@@ -186,8 +187,25 @@ function Install-FakeEnvironment {
     }
 
     function global:Get-ADComputer {
-        [CmdletBinding()] param($Identity, $Server, $Properties)
+        [CmdletBinding()] param($Identity, $Filter, $LDAPFilter, $Server, $Properties, $SearchBase, $SearchScope)
         $d = Get-FakeData
+        if ($LDAPFilter) {
+            # DC computer accounts (stale metadata check). OLDDC is a DC account left behind
+            # by a DC that is gone; APPSRV01 is a member server parked in the DC OU.
+            $accounts = @()
+            $domainName = 'example.local'
+            if ([string]$SearchBase -match 'DC=child') { $domainName = 'child.example.local' }
+            foreach ($dc in @($d.DCs | Where-Object { $_.Domain -eq $domainName })) {
+                $pgid = 516
+                if ($dc.IsReadOnly) { $pgid = 521 }
+                $accounts += [pscustomobject]@{ Name = $dc.Name; DistinguishedName = $dc.ComputerObjectDN; dNSHostName = $dc.HostName; primaryGroupID = $pgid; PasswordLastSet = $d.Now.AddDays(-12); LastLogonDate = $d.Now.AddDays(-2); Enabled = $true; serverReferenceBL = @($dc.ServerObjectDN) }
+            }
+            if ($domainName -eq 'example.local') {
+                $accounts += [pscustomobject]@{ Name = 'OLDDC'; DistinguishedName = ('CN=OLDDC,OU=Domain Controllers,' + $d.Root); dNSHostName = 'olddc.example.local'; primaryGroupID = 516; PasswordLastSet = $d.Now.AddDays(-400); LastLogonDate = $d.Now.AddDays(-398); Enabled = $true; serverReferenceBL = @('CN=OLDDC,CN=Servers,CN=HQ,CN=Sites,' + $d.Config) }
+                if ($SearchScope) { $accounts += [pscustomobject]@{ Name = 'APPSRV01'; DistinguishedName = ('CN=APPSRV01,OU=Domain Controllers,' + $d.Root); dNSHostName = 'appsrv01.example.local'; primaryGroupID = 515; PasswordLastSet = $d.Now.AddDays(-5); LastLogonDate = $d.Now.AddDays(-1); Enabled = $true; serverReferenceBL = @() } }
+            }
+            return $accounts
+        }
         [pscustomobject]@{ DistinguishedName = $Identity; LastLogonDate = $d.Now.AddDays(-1); whenCreated = $d.Now.AddYears(-3) }
     }
 
@@ -202,7 +220,26 @@ function Install-FakeEnvironment {
                 return $servers
             }
             if ($LDAPFilter -match 'nTDSDSA') {
-                return @($d.Ntds.Values | ForEach-Object { [pscustomobject]@{ DistinguishedName = $_ } })
+                $out = @()
+                foreach ($key in $d.Ntds.Keys) {
+                    $guid = $d.OldDcGuid
+                    if ($d.Guids.ContainsKey($key)) { $guid = $d.Guids[$key] }
+                    $out += [pscustomobject]@{ DistinguishedName = $d.Ntds[$key]; objectGUID = [guid]$guid }
+                }
+                return $out
+            }
+            if ($LDAPFilter -match 'msDFSR-Member' -and $SearchBase -match ('Domain System Volume,CN=DFSR-GlobalSettings,CN=System,' + $d.Root + '$')) {
+                $members = @()
+                foreach ($name in @('DC01', 'DC02', 'RODC01', 'OLDDC')) {
+                    $members += [pscustomobject]@{ Name = $name; DistinguishedName = ('CN=' + $name + ',' + $SearchBase); 'msDFSR-ComputerReference' = ('CN=' + $name + ',OU=Domain Controllers,' + $d.Root) }
+                }
+                return $members
+            }
+            if ($LDAPFilter -match 'nTFRSMember' -and $SearchBase -match $d.Child) {
+                return @(
+                    [pscustomobject]@{ Name = 'CDC01'; DistinguishedName = ('CN=CDC01,' + $SearchBase); frsComputerReference = ('CN=CDC01,OU=Domain Controllers,' + $d.Child) }
+                    [pscustomobject]@{ Name = 'OLDCHILD'; DistinguishedName = ('CN=OLDCHILD,' + $SearchBase); frsComputerReference = $null }
+                )
             }
             return @()
         }
@@ -366,6 +403,47 @@ function Install-FakeEnvironment {
         [pscustomobject]@{ AgingEnabled = ($Name -eq 'example.local'); NoRefreshInterval = (New-TimeSpan -Days 7); RefreshInterval = (New-TimeSpan -Days 7); AvailForScavengeTime = $null }
     }
     function global:Get-DnsServerDnsSecZoneSetting { [CmdletBinding()] param($ZoneName, $ComputerName) throw 'Not signed (synthetic)' }
+    function global:Get-DnsServerResourceRecord {
+        [CmdletBinding()] param($ComputerName, $ZoneName, $RRType, $Name)
+        $d = Get-FakeData
+        $records = @()
+        $srv = { param($n, $t) [pscustomobject]@{ HostName = $n; RecordType = 'SRV'; RecordData = [pscustomobject]@{ DomainName = ($t + '.') }; Timestamp = $d.Now.AddDays(-3); TimeToLive = '00:10:00' } }
+        $ns = { param($t) [pscustomobject]@{ HostName = '@'; RecordType = 'NS'; RecordData = [pscustomobject]@{ NameServer = ($t + '.') }; Timestamp = $null; TimeToLive = '01:00:00' } }
+        $a = { param($n, $ip, $static) $ts = $d.Now.AddDays(-1); if ($static) { $ts = $null }; [pscustomobject]@{ HostName = $n; RecordType = 'A'; RecordData = [pscustomobject]@{ IPv4Address = $ip }; Timestamp = $ts; TimeToLive = '00:10:00' } }
+        switch ([string]$ZoneName) {
+            '_msdcs.example.local' {
+                foreach ($key in $d.Guids.Keys) {
+                    $dc = @($d.DCs | Where-Object { $_.Key -eq $key })[0]
+                    $records += [pscustomobject]@{ HostName = $d.Guids[$key]; RecordType = 'CNAME'; RecordData = [pscustomobject]@{ HostNameAlias = ($dc.HostName + '.') }; Timestamp = $d.Now.AddDays(-1); TimeToLive = '00:10:00' }
+                }
+                $records += [pscustomobject]@{ HostName = $d.OldDcGuid; RecordType = 'CNAME'; RecordData = [pscustomobject]@{ HostNameAlias = 'olddc.example.local.' }; Timestamp = $null; TimeToLive = '00:10:00' }
+                foreach ($t in @('dc01.example.local', 'dc02.example.local', 'olddc.example.local')) { $records += & $srv '_ldap._tcp.dc' $t }
+                foreach ($t in @('dc01.example.local', 'dc02.example.local')) { $records += & $srv '_kerberos._tcp.dc' $t }
+                foreach ($ip in @('10.0.0.10', '10.1.0.10', '10.1.0.20', '10.0.0.30')) { $records += & $a 'gc' $ip $false }
+                $records += & $ns 'dc01.example.local'
+                $records += & $ns 'dc02.example.local'
+            }
+            'example.local' {
+                foreach ($t in @('dc01.example.local', 'dc02.example.local', 'olddc.example.local')) { $records += & $srv '_ldap._tcp' $t }
+                foreach ($t in @('dc01.example.local', 'dc02.example.local')) { $records += & $srv '_kerberos._tcp' $t }
+                $records += & $srv '_sip._tls' 'voice.example.local'
+                foreach ($t in @('dc01.example.local', 'dc02.example.local', 'ns1.example.local')) { $records += & $ns $t }
+                foreach ($ip in @('10.0.0.10', '10.1.0.10', '10.0.0.99')) { $records += & $a '@' $ip $false }
+                $records += & $a 'DomainDnsZones' '10.0.0.10' $false
+                $records += & $a 'ForestDnsZones' '10.0.0.10' $false
+                $records += & $a 'olddc' '10.0.0.99' $true
+            }
+            'child.example.local' {
+                $records += & $srv '_ldap._tcp' 'cdc01.child.example.local'
+                $records += & $ns 'cdc01.child.example.local'
+                $records += & $a '@' '10.0.0.30' $false
+            }
+            default { throw ('The zone ' + $ZoneName + ' was not found on server ' + $ComputerName + '.') }
+        }
+        if ($RRType) { $records = @($records | Where-Object { $_.RecordType -eq ([string]$RRType).ToUpperInvariant() }) }
+        if ($Name) { $records = @($records | Where-Object { $_.HostName -eq $Name }) }
+        $records
+    }
 }
 
 function Remove-FakeEnvironment {
@@ -569,13 +647,13 @@ function Register-FakeMocks {
         Mock -ModuleName ($ModulePrefix + $m) -CommandName New-CimSession -RemoveParameterType 'SessionOption' -MockWith { New-FakeCimSession -ComputerName $ComputerName }
         Mock -ModuleName ($ModulePrefix + $m) -CommandName Remove-CimSession -RemoveParameterType 'CimSession' -MockWith { }
     }
-    foreach ($m in @('FSMO', 'DNS', 'DomainControllers')) {
+    foreach ($m in @('FSMO', 'DNS', 'DomainControllers', 'StaleMetadata')) {
         Mock -ModuleName ($ModulePrefix + $m) -CommandName Resolve-DnsName -MockWith { Invoke-FakeResolveDnsName -Name $Name -Type $Type -Server $Server }
     }
     foreach ($m in @('Backup', 'SysvolTime')) {
         Mock -ModuleName ($ModulePrefix + $m) -CommandName Get-WinEvent -MockWith { Invoke-FakeWinEvent -ComputerName $ComputerName -FilterHashtable @($FilterHashtable)[0] }
     }
-    foreach ($m in @('PreFlight', 'DomainControllers')) {
+    foreach ($m in @('PreFlight', 'DomainControllers', 'StaleMetadata')) {
         Mock -ModuleName ($ModulePrefix + $m) -CommandName Test-TcpPortBatch -MockWith {
             foreach ($t in $Targets) { [pscustomobject]@{ ComputerName = $t.ComputerName; Port = [int]$t.Port; Reachable = -not ($t.ComputerName -eq 'cdc01.child.example.local' -and [int]$t.Port -eq 5985); Method = 'TcpClient'; Detail = '' } }
         }

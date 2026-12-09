@@ -30,6 +30,15 @@ not values from a standard, and may need tuning:
 - **Tombstone risk:** time since the last successful replication at or beyond half the
   tombstone lifetime is Approaching; at or beyond the lifetime is Exceeds.
 - **LDAPS certificate:** fewer than 30 days remaining is Warning; expired is Critical.
+- **Stale DC accounts:** a DC whose machine password was last set, and whose
+  `lastLogonTimestamp` was last updated, 60 days ago or more is flagged (DCs change their
+  password every 30 days by default, and `lastLogonTimestamp` lags by up to 14 days). An
+  unreachable DC is only called a likely orphan when that, or 60 days without a successful
+  replication, is also true. Replication at or beyond the tombstone lifetime is Critical.
+- **Stale DC metadata findings are evidence, not proof.** A DC that is down for maintenance,
+  or that this host cannot reach through a firewall, looks the same as a DC that is gone.
+  TCP 389 and 135 are probed from the collector host only. Confirm a DC is permanently gone
+  before following a `SuggestedCleanup` step.
 
 ## Data sources
 
@@ -42,6 +51,12 @@ not values from a standard, and may need tuning:
   `dfsrmig` reports the state of the current domain only, so other domains always use AD.
 - **The CIM fallback for DNS is partial.** Without the DnsServer module, root hints and
   DNSSEC settings are NotAvailable and the replication scope of zones is not reported.
+- **Stale DNS records need the DnsServer module.** Without it the DC locator records are
+  not read for the stale metadata check (`DnsZone` row NotAvailable); there is no CIM
+  fallback for records. Only DC locator records are read (SRV, `_msdcs` CNAME, NS, and A
+  records for the zone apex, `gc`, the DNS application partitions and flagged DCs), not the
+  whole zone. NS records and zone apex addresses that are not DCs are Observations, because
+  they can be deliberate.
 - **Get-DnsServer full output is not saved.** `dnscmd /info` and `/enumzones` are kept as
   the raw DNS evidence instead.
 - **Remote CIM is needed for per-DC host data.** If WinRM and DCOM are both blocked (or with
