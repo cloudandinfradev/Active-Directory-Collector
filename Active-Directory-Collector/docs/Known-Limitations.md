@@ -13,6 +13,13 @@
   `netdom trust /verify`) is deliberately not used because it can reset the channel. An
   outbound-only or external trust whose secure channel was never used can show an error
   that does not mean the trust is broken.
+- **AD Web Services (TCP 9389) decides which DC the ActiveDirectory cmdlets use.** For each
+  domain the collector asks the DC locator for a DC running AD Web Services, checks TCP 9389
+  and a `Get-ADRootDSE` read, and moves to the next DC when one does not answer. The DC
+  chosen, and every DC rejected with the reason, is in the pre-flight results
+  (`AD Web Services query server`) and `collection.log`. When no DC of a domain answers,
+  trusts, DC computer accounts and the domain row are read through LDAP, and replication
+  neighbors over RPC; the LDAP trust rows leave IsTreeParent and IsTreeRoot empty.
 - **Public DNS resolvers are not interrogated.** A public resolver configured on a DC is
   reported as an observation in `22-DC-DNS-Client-Settings.csv`, but no query is sent to it.
 - **Third-party backup products are not assessed.** AD-aware backup state comes from the

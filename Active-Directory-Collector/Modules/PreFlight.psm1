@@ -394,6 +394,19 @@ function Test-DcReachability {
         Add-PreFlightResult -Context $Context -Check 'AD Web Services reachable' -Result 'WARN' -Detail ('Reachable on ' + $reachableCount + ' of ' + $dcs.Count + ' DCs') -Source 'TCP 9389'
     }
 
+    # Pick, per domain, the DC that the ActiveDirectory module cmdlets will use, and show
+    # it, so a DC without reachable AD Web Services is never used silently.
+    foreach ($domainName in @($Context.Environment.Domains)) {
+        $server = Get-DomainQueryServer -Context $Context -Domain $domainName
+        $attempts = Get-DomainQueryServerAttemptText -Context $Context -Domain $domainName
+        if ($Context.ContainsKey('AdwsUnavailable') -and $null -ne $Context.AdwsUnavailable -and $Context.AdwsUnavailable.ContainsKey($domainName)) {
+            Add-PreFlightResult -Context $Context -Check 'AD Web Services query server' -Result 'WARN' -Target $server -Detail ($domainName + ': no DC answered AD Web Services. ' + $attempts) -Impact 'ActiveDirectory module queries for this domain are expected to fail; LDAP and RPC fallbacks are used where available' -Source 'Get-ADDomainController -Discover -Service ADWS; TCP 9389; Get-ADRootDSE'
+        }
+        else {
+            Add-PreFlightResult -Context $Context -Check 'AD Web Services query server' -Result 'PASS' -Target $server -Detail ($domainName + ': ' + $server) -Source 'Get-ADDomainController -Discover -Service ADWS; TCP 9389; Get-ADRootDSE'
+        }
+    }
+
     if (Get-OptionValue -Context $Context -Name 'SkipRemoteCim' -Default $false) {
         foreach ($dc in $dcs) { $dc.CimStatus = 'NotTested' }
         Add-PreFlightResult -Context $Context -Check 'Remote CIM to Domain Controllers' -Result 'WARN' -Detail 'Skipped (-SkipRemoteCim): OS, service, share, NIC, SYSVOL and time data come from AD and native tools only' -Source 'New-CimSession'

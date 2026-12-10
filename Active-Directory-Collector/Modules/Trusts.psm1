@@ -3,8 +3,9 @@
     Trusts.psm1 - trust discovery and read-only secure channel status (plan section 14,
     Appendix C).
 
-    Primary source: Get-ADTrust -Filter * -Properties * per domain. Raw evidence:
-    nltest /domain_trusts /all_trusts /v.
+    Primary source: Get-ADTrust -Filter * -Properties * per domain, failing over to another
+    DC when AD Web Services cannot be reached and then to an LDAP read of the trustedDomain
+    objects. Raw evidence: nltest /domain_trusts /all_trusts /v.
 
     Trust validation runs on every collection and uses ONLY
     nltest /server:<DC> /sc_query:<TrustedDomain>, which reports the last known secure
@@ -268,6 +269,87 @@ function Invoke-TrustSecureChannelQuery {
     [pscustomobject]@{ CollectionStatus = $status; Result = $result; Detail = ($perDc -join '; '); DcsQueried = $queried }
 }
 
+function ConvertFrom-LdapTrustedDomain {
+    <#
+    .SYNOPSIS
+        Shapes a trustedDomain object read through LDAP like Get-ADTrust output, so the
+        trust inventory can be built when AD Web Services is unavailable. Direction and
+        TrustType are mapped from trustDirection and trustType; the Boolean properties come
+        from trustAttributes and msDS-SupportedEncryptionTypes. IsTreeParent and IsTreeRoot
+        are not stored on the object and are left empty.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] $Entry,
+        [Parameter(Mandatory = $true)] [string]$SourceDomainDN
+    )
+    $directionNames = @{ 0 = 'Disabled'; 1 = 'Inbound'; 2 = 'Outbound'; 3 = 'BiDirectional' }
+    $typeNames = @{ 1 = 'Downlevel'; 2 = 'Uplevel'; 3 = 'MIT'; 4 = 'DCE' }
+    $directionRaw = $null
+    if ($null -ne $Entry.trustDirection -and [string]$Entry.trustDirection -ne '') { $directionRaw = [int]$Entry.trustDirection }
+    $typeRaw = $null
+    if ($null -ne $Entry.trustType -and [string]$Entry.trustType -ne '') { $typeRaw = [int]$Entry.trustType }
+    $attributes = $null
+    if ($null -ne $Entry.trustAttributes -and [string]$Entry.trustAttributes -ne '') { $attributes = [long]$Entry.trustAttributes }
+    $encTypes = $null
+    if ($null -ne $Entry.'msDS-SupportedEncryptionTypes' -and [string]$Entry.'msDS-SupportedEncryptionTypes' -ne '') { $encTypes = [long]$Entry.'msDS-SupportedEncryptionTypes' }
+    $direction = $directionRaw
+    if ($null -ne $directionRaw -and $directionNames.ContainsKey($directionRaw)) { $direction = $directionNames[$directionRaw] }
+    $trustType = $typeRaw
+    if ($null -ne $typeRaw -and $typeNames.ContainsKey($typeRaw)) { $trustType = $typeNames[$typeRaw] }
+    $a = [long]0
+    if ($null -ne $attributes) { $a = $attributes }
+    $usesAes = $null
+    if ($null -ne $encTypes) { $usesAes = (($encTypes -band 0x18) -ne 0) }
+    [pscustomobject]@{
+        Name                            = [string]$Entry.name
+        Source                          = $SourceDomainDN
+        Target                          = [string]$Entry.trustPartner
+        Direction                       = $direction
+        TrustDirectionRaw               = $directionRaw
+        TrustType                       = $trustType
+        TrustTypeRaw                    = $typeRaw
+        TrustAttributes                 = $attributes
+        DisallowTransivity              = (($a -band 0x1) -ne 0)
+        UplevelOnly                     = (($a -band 0x2) -ne 0)
+        SIDFilteringQuarantined         = (($a -band 0x4) -ne 0)
+        ForestTransitive                = (($a -band 0x8) -ne 0)
+        SelectiveAuthentication         = (($a -band 0x10) -ne 0)
+        IntraForest                     = (($a -band 0x20) -ne 0)
+        SIDFilteringForestAware         = (($a -band 0x40) -ne 0)
+        UsesRC4Encryption               = (($a -band 0x80) -ne 0)
+        TGTDelegation                   = (($a -band 0x800) -ne 0)
+        IsTreeParent                    = $null
+        IsTreeRoot                      = $null
+        UsesAESKeys                     = $usesAes
+        flatName                        = [string]$Entry.flatName
+        securityIdentifier              = $Entry.securityIdentifier
+        'msDS-SupportedEncryptionTypes' = $encTypes
+        whenCreated                     = $Entry.whenCreated
+        whenChanged                     = $Entry.whenChanged
+        DistinguishedName               = [string]$Entry.distinguishedName
+    }
+}
+
+function Get-TrustsViaLdap {
+    <#
+    .SYNOPSIS
+        LDAP fallback for Get-ADTrust: reads the trustedDomain objects under CN=System of
+        one domain with a read-only search and returns them shaped like Get-ADTrust output.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [string]$Domain,
+        [Parameter(Mandatory = $true)] [string]$Server,
+        [int]$TimeoutSeconds = 60
+    )
+    $domainDN = ConvertTo-DomainDN -DomainName $Domain
+    $properties = @('name', 'trustPartner', 'flatName', 'trustDirection', 'trustType', 'trustAttributes', 'securityIdentifier', 'msDS-SupportedEncryptionTypes', 'whenCreated', 'whenChanged', 'distinguishedName')
+    foreach ($entry in @(Invoke-LdapSearch -Server $Server -SearchBase ('CN=System,' + $domainDN) -LdapFilter '(objectClass=trustedDomain)' -Scope OneLevel -Properties $properties -TimeoutSeconds $TimeoutSeconds)) {
+        ConvertFrom-LdapTrustedDomain -Entry $entry -SourceDomainDN $domainDN
+    }
+}
+
 function Get-TrustInventory {
     <# .SYNOPSIS Builds 07-Trusts-Full.csv: one row per source-to-target relationship. #>
     [CmdletBinding()]
@@ -281,15 +363,38 @@ function Get-TrustInventory {
 
     foreach ($domainName in @($Context.Environment.Domains)) {
         $trusts = @()
-        $domainServer = Get-DomainQueryServer -Context $Context -Domain $domainName
-        try { $trusts = @(Get-ADTrust -Filter '*' -Properties '*' -Server $domainServer -ErrorAction Stop) }
-        catch {
-            $status = Get-ErrorCollectionStatus -ErrorRecord $_
-            Add-CollectionIssue -Context $Context -Module 'Trusts' -Target $domainName -Operation 'Get-ADTrust' -Severity Warning -CollectionStatus $status -Message 'Trusts could not be read for this domain' -ErrorRecord $_
-            New-CollectorRecord -Context $Context -Source 'Get-ADTrust' -CollectionStatus $status -Domain $domainName -SourceServer $domainServer -Data ([ordered]@{ SourceDomain = $domainName; HealthStatus = 'NotAssessed' }) -Detail (Get-ErrorSummary -ErrorRecord $_)
-            continue
+        $trustSource = 'Get-ADTrust'
+        $query = Invoke-AdQueryWithFailover -Context $Context -Domain $domainName -Operation 'Get-ADTrust' -ScriptBlock { param($queryServer) @(Get-ADTrust -Filter '*' -Properties '*' -Server $queryServer -ErrorAction Stop) }
+        $domainServer = $query.Server
+        if ($query.Success) {
+            $trusts = @($query.Result)
+            Add-RawJsonEvidence -Context $Context -RelativePath ('Get-ADTrust\' + $domainName + '.json') -InputObject @($trusts) -Source ('Get-ADTrust -Filter * -Properties * -Server ' + $domainServer) -Module 'Trusts'
         }
-        Add-RawJsonEvidence -Context $Context -RelativePath ('Get-ADTrust\' + $domainName + '.json') -InputObject @($trusts) -Source ('Get-ADTrust -Filter * -Properties * -Server ' + $domainServer) -Module 'Trusts'
+        else {
+            # LDAP fallback: AD Web Services could not be used for this domain.
+            $ldapOk = $false
+            $ldapErrors = @()
+            $timeout = [int](Get-OptionValue -Context $Context -Name 'TimeoutSeconds' -Default 60)
+            foreach ($ldapServer in @(@($query.Server, $domainName) | Where-Object { $_ } | Select-Object -Unique)) {
+                try {
+                    $trusts = @(Get-TrustsViaLdap -Domain $domainName -Server $ldapServer -TimeoutSeconds $timeout)
+                    $ldapOk = $true
+                    $domainServer = $ldapServer
+                    $trustSource = 'LDAP (fallback)'
+                    Add-RawJsonEvidence -Context $Context -RelativePath ('Get-ADTrust\' + $domainName + '-ldap.json') -InputObject @($trusts) -Source ('LDAP (fallback) trustedDomain objects under CN=System -Server ' + $ldapServer) -Module 'Trusts'
+                    Add-CollectionIssue -Context $Context -Module 'Trusts' -Target $domainName -Operation 'Get-ADTrust' -Severity Info -CollectionStatus 'Success' -Message ('Get-ADTrust failed; trusts were read through LDAP from ' + $ldapServer + ' instead (IsTreeParent and IsTreeRoot are not available). ' + $query.TriedText) -ErrorRecord $query.Error
+                    break
+                }
+                catch { $ldapErrors += ($ldapServer + ': ' + (Get-ErrorSummary -ErrorRecord $_)) }
+            }
+            if (-not $ldapOk) {
+                $status = Get-ErrorCollectionStatus -ErrorRecord $query.Error
+                $message = 'Trusts could not be read for this domain. ' + $query.TriedText + '. LDAP fallback: ' + ($ldapErrors -join '; ')
+                Add-CollectionIssue -Context $Context -Module 'Trusts' -Target $domainName -Operation 'Get-ADTrust' -Severity Warning -CollectionStatus $status -Message $message -ErrorRecord $query.Error
+                New-CollectorRecord -Context $Context -Source 'Get-ADTrust; LDAP (fallback)' -CollectionStatus $status -Domain $domainName -SourceServer $domainServer -Data ([ordered]@{ SourceDomain = $domainName; HealthStatus = 'NotAssessed' }) -Detail ((Get-ErrorSummary -ErrorRecord $query.Error) + ' (' + $query.TriedText + ')')
+                continue
+            }
+        }
 
         foreach ($trust in $trusts) {
             $attributes = Get-PropertyValue -InputObject $trust -Name 'TrustAttributes'
@@ -337,9 +442,9 @@ function Get-TrustInventory {
                 TargetNetBIOSName             = [string](Get-PropertyValue -InputObject $trust -Name 'flatName')
                 TargetSID                     = (ConvertTo-SidString -Bytes $sid)
                 Direction                     = $direction
-                TrustDirectionRaw             = (ConvertTo-EnumNumber -Value $directionValue)
+                TrustDirectionRaw             = $(if ($null -ne (Get-PropertyValue -InputObject $trust -Name 'TrustDirectionRaw')) { Get-PropertyValue -InputObject $trust -Name 'TrustDirectionRaw' } else { ConvertTo-EnumNumber -Value $directionValue })
                 TrustType                     = $trustType
-                TrustTypeRaw                  = (ConvertTo-EnumNumber -Value $typeValue)
+                TrustTypeRaw                  = $(if ($null -ne (Get-PropertyValue -InputObject $trust -Name 'TrustTypeRaw')) { Get-PropertyValue -InputObject $trust -Name 'TrustTypeRaw' } else { ConvertTo-EnumNumber -Value $typeValue })
                 TrustCategory                 = $category
                 Transitive                    = (Get-TrustTransitivity -TrustCategory $category -DisallowTransivity (Get-PropertyValue -InputObject $trust -Name 'DisallowTransivity') -TrustAttributes $attributes)
                 DisallowTransivity            = (Get-PropertyValue -InputObject $trust -Name 'DisallowTransivity')
@@ -369,10 +474,10 @@ function Get-TrustInventory {
                 ValidationDetail              = $validation.Detail
                 HealthStatus                  = $health
             }
-            New-CollectorRecord -Context $Context -Source 'Get-ADTrust; nltest /sc_query' -CollectionStatus 'Success' -Domain $domainName -SourceServer $domainServer -Data $data -Detail ($observations -join '; ')
+            New-CollectorRecord -Context $Context -Source ($trustSource + '; nltest /sc_query') -CollectionStatus 'Success' -Domain $domainName -SourceServer $domainServer -Data $data -Detail ($observations -join '; ')
         }
     }
 }
 
-Export-ModuleMember -Function ConvertFrom-FlagValue, ConvertTo-EnumNumber, ConvertFrom-TrustAttributes, ConvertFrom-SupportedEncryptionTypes, Get-TrustRc4Indicator,
+Export-ModuleMember -Function ConvertFrom-LdapTrustedDomain, Get-TrustsViaLdap, ConvertFrom-FlagValue, ConvertTo-EnumNumber, ConvertFrom-TrustAttributes, ConvertFrom-SupportedEncryptionTypes, Get-TrustRc4Indicator,
 Get-TrustCategory, Get-TrustTransitivity, Get-TrustRelationshipKey, ConvertFrom-NltestScQuery, Invoke-TrustSecureChannelQuery, Get-TrustInventory

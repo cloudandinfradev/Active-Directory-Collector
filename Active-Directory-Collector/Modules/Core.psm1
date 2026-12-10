@@ -905,15 +905,128 @@ function Get-InScopeDomainControllers {
     $all
 }
 
+function Test-AdServerDownError {
+    <#
+    .SYNOPSIS
+        True when an error means the ActiveDirectory module could not reach AD Web Services
+        on the server (ADServerDownException, "Unable to contact the server", no default
+        server with ADWS), as opposed to a query, permission or not-found error.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)] [AllowNull()] $ErrorRecord)
+    if ($null -eq $ErrorRecord) { return $false }
+    $exception = $ErrorRecord
+    if ($ErrorRecord -is [System.Management.Automation.ErrorRecord]) {
+        if ([string]$ErrorRecord.FullyQualifiedErrorId -match 'ADServerDownException') { return $true }
+        $exception = $ErrorRecord.Exception
+    }
+    $depth = 0
+    while ($null -ne $exception -and $depth -lt 10) {
+        if ($exception -is [System.Exception]) {
+            if ($exception.GetType().FullName -match 'ADServerDownException') { return $true }
+            $message = [string]$exception.Message
+        }
+        else { $message = [string]$exception }
+        if ($message -match 'Unable to contact the server|Active Directory Web Services running|server is not operational|default server with Active Directory Web Services') { return $true }
+        if ($exception -is [System.Exception]) { $exception = $exception.InnerException } else { $exception = $null }
+        $depth++
+    }
+    $false
+}
+
+function Test-AdwsServer {
+    <#
+    .SYNOPSIS
+        Checks that a server answers the ActiveDirectory module: TCP 9389 (skipped when the
+        pre-flight probe already found it open) and then a Get-ADRootDSE -Server read.
+        Returns Server, Usable and Detail. Never throws.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [string]$Server,
+        [AllowNull()] $PortKnownOpen = $null,
+        [int]$TimeoutMilliseconds = 3000
+    )
+    if ($PortKnownOpen -eq $false) {
+        return [pscustomobject]@{ Server = $Server; Usable = $false; Detail = 'TCP 9389 (AD Web Services) not reachable in the pre-flight check' }
+    }
+    if ($null -eq $PortKnownOpen) {
+        if (-not (Test-TcpPort -ComputerName $Server -Port 9389 -TimeoutMilliseconds $TimeoutMilliseconds)) {
+            return [pscustomobject]@{ Server = $Server; Usable = $false; Detail = 'TCP 9389 (AD Web Services) not reachable' }
+        }
+    }
+    try {
+        $null = Get-ADRootDSE -Server $Server -ErrorAction Stop
+        [pscustomobject]@{ Server = $Server; Usable = $true; Detail = 'AD Web Services answered' }
+    }
+    catch {
+        [pscustomobject]@{ Server = $Server; Usable = $false; Detail = ('Get-ADRootDSE failed: ' + (Get-ErrorSummary -ErrorRecord $_)) }
+    }
+}
+
+function Get-DomainQueryServerCandidates {
+    <#
+    .SYNOPSIS
+        Ordered, de-duplicated list of Domain Controllers to try for AD Web Services queries
+        in one domain: the DC locator asked for a DC running ADWS, the domain's discovered
+        DCs that passed the pre-flight TCP 9389 probe (writable first), the discovery server
+        when it belongs to the domain, then the remaining DCs. Each entry carries the
+        pre-flight AdwsReachable value ($true, $false or $null when unknown).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [hashtable]$Context,
+        [Parameter(Mandatory = $true)] [string]$Domain
+    )
+    $key = $Domain.ToLowerInvariant()
+    $dcs = @(Get-InScopeDomainControllers -Context $Context -Domain $key)
+    $known = @{}
+    foreach ($dc in $dcs) { $known[([string]$dc.HostName).ToLowerInvariant()] = $dc }
+    $ordered = New-Object -TypeName System.Collections.ArrayList
+    $seen = @{}
+    $add = {
+        param([string]$Name, [string]$Reason)
+        if (-not $Name) { return }
+        $n = $Name.ToLowerInvariant().TrimEnd('.')
+        if ($seen.ContainsKey($n)) { return }
+        $seen[$n] = $true
+        $reachable = $null
+        if ($known.ContainsKey($n)) { $reachable = $known[$n].AdwsReachable }
+        [void]$ordered.Add([pscustomobject]@{ Server = $n; Reason = $Reason; AdwsReachable = $reachable })
+    }
+
+    try {
+        $located = Get-ADDomainController -Discover -DomainName $Domain -Service 'ADWS' -ErrorAction Stop
+        $name = [string](@(Get-PropertyValue -InputObject $located -Name 'HostName') | Select-Object -First 1)
+        & $add $name 'DC locator (ADWS)'
+    }
+    catch {
+        Write-CollectorLog -Context $Context -Level INFO -Module 'Core' -Target $key -Message ('DC locator found no DC running AD Web Services: ' + (Get-ErrorSummary -ErrorRecord $_))
+    }
+    $writable = @($dcs | Where-Object { -not $_.IsReadOnly })
+    $readOnly = @($dcs | Where-Object { $_.IsReadOnly })
+    foreach ($dc in @($writable + $readOnly)) { if ($dc.AdwsReachable -eq $true) { & $add ([string]$dc.HostName) 'Discovered DC (TCP 9389 open)' } }
+    $discovery = [string]$Context.Environment.DiscoveryServer
+    if ($discovery -and $discovery.ToLowerInvariant().EndsWith('.' + $key)) { & $add $discovery 'Discovery server' }
+    foreach ($dc in @($writable + $readOnly)) { & $add ([string]$dc.HostName) 'Discovered DC' }
+    @($ordered)
+}
+
 function Get-DomainQueryServer {
     <#
     .SYNOPSIS
-        Returns the Domain Controller host name used for domain-level queries, so that
-        -Server and the SourceServer column name a real DC rather than the domain name
-        (some cmdlets, such as Get-ADReplicationAttributeMetadata, refuse a domain name).
-        Order: the DC locator (Get-ADDomainController -Discover), the domain's first
-        discovered DC, the discovery server when it belongs to the domain, and the domain
-        name as a last resort. The answer is cached per domain for the run.
+        Returns the Domain Controller host name used for domain-level ActiveDirectory module
+        queries, so that -Server and the SourceServer column name a real DC rather than the
+        domain name (some cmdlets, such as Get-ADReplicationAttributeMetadata, refuse a
+        domain name).
+    .DESCRIPTION
+        Candidates come from Get-DomainQueryServerCandidates. Each one is checked with
+        Test-AdwsServer and the first that answers AD Web Services is used. Servers that
+        failed earlier in the run (Add-FailedAdwsServer) are skipped. When none answers,
+        the first candidate is returned (or the domain name when there is none) and the
+        domain is flagged in $Context.AdwsUnavailable so callers can go straight to LDAP.
+        Every server tried, and why it was rejected, is logged. The answer is cached per
+        domain for the run.
     #>
     [CmdletBinding()]
     param(
@@ -921,26 +1034,159 @@ function Get-DomainQueryServer {
         [Parameter(Mandatory = $true)] [string]$Domain
     )
     if (-not $Context.ContainsKey('DomainQueryServers') -or $null -eq $Context.DomainQueryServers) { $Context.DomainQueryServers = @{} }
+    if (-not $Context.ContainsKey('FailedAdwsServers') -or $null -eq $Context.FailedAdwsServers) { $Context.FailedAdwsServers = @{} }
+    if (-not $Context.ContainsKey('AdwsUnavailable') -or $null -eq $Context.AdwsUnavailable) { $Context.AdwsUnavailable = @{} }
+    if (-not $Context.ContainsKey('DomainQueryServerAttempts') -or $null -eq $Context.DomainQueryServerAttempts) { $Context.DomainQueryServerAttempts = @{} }
     $key = $Domain.ToLowerInvariant()
     if ($Context.DomainQueryServers.ContainsKey($key)) { return $Context.DomainQueryServers[$key] }
+
+    $candidates = @(Get-DomainQueryServerCandidates -Context $Context -Domain $key)
+    $attempts = @()
     $server = ''
-    try {
-        $located = Get-ADDomainController -Discover -DomainName $Domain -ErrorAction Stop
-        $server = [string](@(Get-PropertyValue -InputObject $located -Name 'HostName') | Select-Object -First 1)
+    foreach ($candidate in $candidates) {
+        if ($Context.FailedAdwsServers.ContainsKey($candidate.Server)) {
+            $attempts += ($candidate.Server + ' (' + $candidate.Reason + '): skipped, failed earlier in this run - ' + $Context.FailedAdwsServers[$candidate.Server])
+            continue
+        }
+        $check = Test-AdwsServer -Server $candidate.Server -PortKnownOpen $candidate.AdwsReachable
+        if ($check.Usable) {
+            $server = $candidate.Server
+            $attempts += ($candidate.Server + ' (' + $candidate.Reason + '): OK')
+            break
+        }
+        $attempts += ($candidate.Server + ' (' + $candidate.Reason + '): ' + $check.Detail)
+        $Context.FailedAdwsServers[$candidate.Server] = $check.Detail
     }
-    catch { $server = '' }
-    if (-not $server) {
-        $dc = @(Get-InScopeDomainControllers -Context $Context -Domain $Domain) | Select-Object -First 1
-        if ($null -ne $dc -and $dc.HostName) { $server = [string]$dc.HostName }
+
+    if ($server) {
+        $Context.AdwsUnavailable.Remove($key)
+        Write-CollectorLog -Context $Context -Level INFO -Module 'Core' -Target $key -Message ('AD Web Services queries for ' + $key + ' use ' + $server + '. Tried: ' + ($attempts -join '; '))
     }
-    if (-not $server) {
-        $discovery = [string]$Context.Environment.DiscoveryServer
-        if ($discovery -and $discovery.ToLowerInvariant().EndsWith('.' + $key)) { $server = $discovery }
+    else {
+        $Context.AdwsUnavailable[$key] = $true
+        $first = @($candidates | Where-Object { $_.AdwsReachable -ne $false }) | Select-Object -First 1
+        if ($null -eq $first) { $first = $candidates | Select-Object -First 1 }
+        if ($null -ne $first) { $server = $first.Server } else { $server = $key }
+        $tried = 'no candidate DC was found'
+        if ($attempts.Count -gt 0) { $tried = $attempts -join '; ' }
+        Write-CollectorLog -Context $Context -Level WARN -Module 'Core' -Target $key -Message ('No DC in ' + $key + ' answered AD Web Services (TCP 9389); ActiveDirectory module queries will use ' + $server + ' and LDAP fallbacks are used where available. Tried: ' + $tried)
     }
-    if (-not $server) { $server = $Domain }
     $server = $server.ToLowerInvariant()
+    $Context.DomainQueryServerAttempts[$key] = @($attempts)
     $Context.DomainQueryServers[$key] = $server
     $server
+}
+
+function Get-DomainQueryServerAttemptText {
+    <# .SYNOPSIS One line naming the DCs tried for a domain and why each was rejected, for issue messages. #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [hashtable]$Context,
+        [Parameter(Mandatory = $true)] [string]$Domain
+    )
+    $key = $Domain.ToLowerInvariant()
+    if (-not $Context.ContainsKey('DomainQueryServerAttempts') -or $null -eq $Context.DomainQueryServerAttempts -or -not $Context.DomainQueryServerAttempts.ContainsKey($key)) { return '' }
+    $attempts = @($Context.DomainQueryServerAttempts[$key])
+    if ($attempts.Count -eq 0) { return '' }
+    'DCs tried: ' + ($attempts -join '; ')
+}
+
+function Add-FailedAdwsServer {
+    <#
+    .SYNOPSIS
+        Records that a server failed an AD Web Services call and drops the cached query
+        server of the domain, so the next Get-DomainQueryServer call picks another DC.
+        Changes only the in-memory run context.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [hashtable]$Context,
+        [Parameter(Mandatory = $true)] [string]$Domain,
+        [Parameter(Mandatory = $true)] [string]$Server,
+        [string]$Detail = ''
+    )
+    if (-not $Context.ContainsKey('FailedAdwsServers') -or $null -eq $Context.FailedAdwsServers) { $Context.FailedAdwsServers = @{} }
+    $Context.FailedAdwsServers[$Server.ToLowerInvariant()] = $Detail
+    if ($Context.ContainsKey('DomainQueryServers') -and $null -ne $Context.DomainQueryServers) { $Context.DomainQueryServers.Remove($Domain.ToLowerInvariant()) }
+}
+
+function Invoke-AdQueryWithFailover {
+    <#
+    .SYNOPSIS
+        Runs an ActiveDirectory module query against the domain's query server and, when
+        the server cannot be contacted (AD Web Services down or blocked), retries on the
+        next DC that answers ADWS, up to MaxAttempts servers. Other errors (access denied,
+        not found, bad filter) are not retried. Never throws: returns Success, Result,
+        Server (the DC that answered, or the last one tried), ServersTried, Error (the last
+        ErrorRecord) and TriedText (the DCs tried and why, for issue messages).
+    .PARAMETER ScriptBlock
+        Receives the server name as its only argument, for example
+        { param($Server) Get-ADTrust -Filter * -Server $Server -ErrorAction Stop }.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [hashtable]$Context,
+        [Parameter(Mandatory = $true)] [string]$Domain,
+        [Parameter(Mandatory = $true)] [scriptblock]$ScriptBlock,
+        [string]$Operation = 'ActiveDirectory query',
+        [ValidateRange(1, 10)] [int]$MaxAttempts = 3
+    )
+    $tried = @()
+    $lastError = $null
+    $server = ''
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        $server = Get-DomainQueryServer -Context $Context -Domain $Domain
+        if ($tried -contains $server) { break }
+        $tried += $server
+        try {
+            $result = & $ScriptBlock $server
+            return [pscustomobject]@{ Success = $true; Result = $result; Server = $server; ServersTried = @($tried); Error = $null; TriedText = '' }
+        }
+        catch {
+            $lastError = $_
+            if (-not (Test-AdServerDownError -ErrorRecord $_)) { break }
+            $summary = Get-ErrorSummary -ErrorRecord $_
+            Write-CollectorLog -Context $Context -Level WARN -Module 'Core' -Target $server -Message ($Operation + ' could not contact AD Web Services on ' + $server + ' (domain ' + $Domain + '); trying another DC: ' + $summary)
+            Add-FailedAdwsServer -Context $Context -Domain $Domain -Server $server -Detail ($Operation + ': ' + $summary)
+        }
+    }
+    $text = 'Server(s) used: ' + ($tried -join ', ')
+    $attemptText = Get-DomainQueryServerAttemptText -Context $Context -Domain $Domain
+    if ($attemptText) { $text = $text + '. ' + $attemptText }
+    [pscustomobject]@{ Success = $false; Result = $null; Server = $server; ServersTried = @($tried); Error = $lastError; TriedText = $text }
+}
+
+function Get-ReplicationNeighborsViaRpc {
+    <#
+    .SYNOPSIS
+        Inbound replication neighbors of one DC read over RPC with
+        System.DirectoryServices.ActiveDirectory (DomainController.GetAllReplicationNeighbors),
+        the same data repadmin /showrepl reads. Used when AD Web Services cannot be reached
+        on the DC. Read-only: no sync, consistency check or other method that changes state
+        is called. Returns objects shaped like Get-ADReplicationPartnerMetadata output, with
+        PartnerHostName in place of the Partner distinguished name.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)] [string]$HostName)
+    $directoryContext = New-Object -TypeName System.DirectoryServices.ActiveDirectory.DirectoryContext -ArgumentList ([System.DirectoryServices.ActiveDirectory.DirectoryContextType]::DirectoryServer), $HostName
+    $dc = [System.DirectoryServices.ActiveDirectory.DomainController]::GetDomainController($directoryContext)
+    try {
+        foreach ($neighbor in @($dc.GetAllReplicationNeighbors())) {
+            [pscustomobject]@{
+                Server                         = $HostName
+                Partner                        = ''
+                PartnerHostName                = [string]$neighbor.SourceServer
+                Partition                      = [string]$neighbor.PartitionName
+                LastReplicationAttempt         = $neighbor.LastAttemptedSync
+                LastReplicationSuccess         = $neighbor.LastSuccessfulSync
+                LastReplicationResult          = [int]$neighbor.LastSyncResult
+                ConsecutiveReplicationFailures = [int]$neighbor.ConsecutiveFailureCount
+                IntersiteTransportType         = [string]$neighbor.TransportType
+                PartnerType                    = 'Inbound'
+            }
+        }
+    }
+    finally { $dc.Dispose() }
 }
 
 function Get-OptionValue {
@@ -955,7 +1201,8 @@ function Get-OptionValue {
     $Default
 }
 
-Export-ModuleMember -Function Get-CollectorVersion, Get-DomainQueryServer, Get-CollectionSectionKeys, New-CollectorContext, Test-FullLanguageMode,
+Export-ModuleMember -Function Get-CollectorVersion, Get-DomainQueryServer, Get-DomainQueryServerCandidates, Get-DomainQueryServerAttemptText,
+Test-AdServerDownError, Test-AdwsServer, Add-FailedAdwsServer, Invoke-AdQueryWithFailover, Get-ReplicationNeighborsViaRpc, Get-CollectionSectionKeys, New-CollectorContext, Test-FullLanguageMode,
 Test-EnglishCulture, New-CollectorRecord, Add-CollectionIssue, Add-RawEvidence, ConvertTo-RawJsonValue, ConvertTo-RawEvidenceJson, Add-RawJsonEvidence, Get-ErrorSummary, Get-ErrorCollectionStatus,
 Test-NotFoundError, Get-PropertyValue, ConvertTo-IsoUtcString, ConvertFrom-FileTimeToIsoUtc, ConvertTo-FlatString, ConvertTo-DomainNameFromDN,
 ConvertTo-DomainDN, Get-RdnValue, Get-ShortHostName, Test-FsmoOwnerOrphaned, ConvertTo-SidString, ConvertTo-IPAddressBytes,

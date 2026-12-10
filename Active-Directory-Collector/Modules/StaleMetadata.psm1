@@ -438,6 +438,53 @@ function Get-StaleDcComputerAccounts {
     [pscustomobject]@{ Computers = @($byDn.Values); Note = $ouNote }
 }
 
+function Get-StaleDcComputerAccountsViaLdap {
+    <#
+    .SYNOPSIS
+        LDAP fallback for Get-StaleDcComputerAccounts when AD Web Services cannot be used:
+        the same DC computer accounts read with a read-only LDAP search, shaped like the
+        Get-ADComputer output the stale DC check uses.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [string]$Domain,
+        [Parameter(Mandatory = $true)] [string]$Server,
+        [int]$TimeoutSeconds = 60
+    )
+    $domainDN = ConvertTo-DomainDN -DomainName $Domain
+    $properties = @('name', 'distinguishedName', 'dNSHostName', 'pwdLastSet', 'lastLogonTimestamp', 'primaryGroupID', 'serverReferenceBL', 'userAccountControl', 'operatingSystem', 'whenCreated', 'whenChanged')
+    $dcFilter = '(&(objectCategory=computer)(|(primaryGroupID=516)(primaryGroupID=521)(userAccountControl:1.2.840.113556.1.4.803:=8192)))'
+    $byDn = [ordered]@{}
+    $found = @(Invoke-LdapSearch -Server $Server -SearchBase $domainDN -LdapFilter $dcFilter -Properties $properties -TimeoutSeconds $TimeoutSeconds)
+    $ouNote = ''
+    try { $found += @(Invoke-LdapSearch -Server $Server -SearchBase ('OU=Domain Controllers,' + $domainDN) -LdapFilter '(objectClass=computer)' -Scope OneLevel -Properties $properties -TimeoutSeconds $TimeoutSeconds) }
+    catch { $ouNote = 'OU=Domain Controllers: ' + (Get-ErrorSummary -ErrorRecord $_) }
+    foreach ($entry in $found) {
+        $dn = [string]$entry.distinguishedName
+        if (-not $dn -or $byDn.Contains($dn)) { continue }
+        $uac = $null
+        if ($null -ne $entry.userAccountControl -and [string]$entry.userAccountControl -ne '') { $uac = [long]$entry.userAccountControl }
+        $enabled = $null
+        if ($null -ne $uac) { $enabled = (($uac -band 2) -eq 0) }
+        $byDn[$dn] = [pscustomobject]@{
+            Name               = [string]$entry.name
+            DistinguishedName  = $dn
+            dNSHostName        = [string]$entry.dNSHostName
+            Enabled            = $enabled
+            PasswordLastSet    = (ConvertTo-StaleUtcDate -Value $entry.pwdLastSet)
+            LastLogonDate      = $null
+            lastLogonTimestamp = $entry.lastLogonTimestamp
+            primaryGroupID     = $entry.primaryGroupID
+            serverReferenceBL  = @($entry.serverReferenceBL | Where-Object { $_ })
+            userAccountControl = $uac
+            OperatingSystem    = [string]$entry.operatingSystem
+            whenCreated        = $entry.whenCreated
+            whenChanged        = $entry.whenChanged
+        }
+    }
+    [pscustomobject]@{ Computers = @($byDn.Values); Note = $ouNote }
+}
+
 function Get-StaleSitesObjects {
     <# .SYNOPSIS Server and NTDS Settings (nTDSDSA) objects under CN=Sites, with their identifiers. #>
     [CmdletBinding()]
@@ -475,19 +522,40 @@ function Get-StaleReplicationEvidence {
     }
     else {
         $source = 'Get-ADReplicationPartnerMetadata (direct)'
+        $usedRpc = $false
         foreach ($dc in @($LiveDcs)) {
-            try {
-                foreach ($m in @(Get-ADReplicationPartnerMetadata -Target $dc.HostName -PartnerType Inbound -Partition '*' -ErrorAction Stop)) {
-                    $partnerDN = [string](Get-PropertyValue -InputObject $m -Name 'Partner')
-                    $success = ConvertTo-StaleUtcDate -Value (Get-PropertyValue -InputObject $m -Name 'LastReplicationSuccess')
-                    $entries += [pscustomobject]@{ Name = (Get-RdnValue -DistinguishedName $partnerDN -Index 1).ToUpperInvariant(); Role = 'Source'; PartnerDN = $partnerDN; NamingContext = [string](Get-PropertyValue -InputObject $m -Name 'Partition'); LastSuccess = $success }
-                    $entries += [pscustomobject]@{ Name = (Get-ShortHostName -HostName $dc.HostName); Role = 'Destination'; PartnerDN = ''; NamingContext = [string](Get-PropertyValue -InputObject $m -Name 'Partition'); LastSuccess = $success }
+            $metadata = $null
+            $adError = $null
+            if ((Get-PropertyValue -InputObject $dc -Name 'AdwsReachable') -ne $false) {
+                try { $metadata = @(Get-ADReplicationPartnerMetadata -Target $dc.HostName -PartnerType Inbound -Partition '*' -ErrorAction Stop) }
+                catch { $adError = $_ }
+            }
+            if ($null -eq $metadata) {
+                try {
+                    $metadata = @(Get-ReplicationNeighborsViaRpc -HostName $dc.HostName)
+                    $usedRpc = $true
+                }
+                catch {
+                    $errorRecord = $_
+                    if ($null -ne $adError) { $errorRecord = $adError }
+                    $detail = 'RPC: ' + (Get-ErrorSummary -ErrorRecord $_)
+                    if ($null -ne $adError) { $detail = 'AD Web Services: ' + (Get-ErrorSummary -ErrorRecord $adError) + '; ' + $detail }
+                    else { $detail = 'AD Web Services: TCP 9389 not reachable (pre-flight); ' + $detail }
+                    Add-CollectionIssue -Context $Context -Module 'StaleMetadata' -Target $dc.HostName -Operation 'Get-ADReplicationPartnerMetadata; GetAllReplicationNeighbors (RPC)' -Severity Warning -CollectionStatus (Get-ErrorCollectionStatus -ErrorRecord $errorRecord) -Message ('Replication partner metadata could not be read from ' + $dc.HostName + ' for the stale DC check (' + $detail + ')')
+                    continue
                 }
             }
-            catch {
-                Add-CollectionIssue -Context $Context -Module 'StaleMetadata' -Target $dc.HostName -Operation 'Get-ADReplicationPartnerMetadata' -Severity Warning -CollectionStatus (Get-ErrorCollectionStatus -ErrorRecord $_) -Message 'Replication partner metadata could not be read for the stale DC check' -ErrorRecord $_
+            foreach ($m in $metadata) {
+                $partnerDN = [string](Get-PropertyValue -InputObject $m -Name 'Partner')
+                $partnerName = ''
+                if ($partnerDN) { $partnerName = (Get-RdnValue -DistinguishedName $partnerDN -Index 1).ToUpperInvariant() }
+                else { $partnerName = Get-ShortHostName -HostName ([string](Get-PropertyValue -InputObject $m -Name 'PartnerHostName')) }
+                $success = ConvertTo-StaleUtcDate -Value (Get-PropertyValue -InputObject $m -Name 'LastReplicationSuccess')
+                $entries += [pscustomobject]@{ Name = $partnerName; Role = 'Source'; PartnerDN = $partnerDN; NamingContext = [string](Get-PropertyValue -InputObject $m -Name 'Partition'); LastSuccess = $success }
+                $entries += [pscustomobject]@{ Name = (Get-ShortHostName -HostName $dc.HostName); Role = 'Destination'; PartnerDN = ''; NamingContext = [string](Get-PropertyValue -InputObject $m -Name 'Partition'); LastSuccess = $success }
             }
         }
+        if ($usedRpc) { $source = $source + '; DomainController.GetAllReplicationNeighbors (RPC) where AD Web Services was unreachable' }
     }
     [pscustomobject]@{ Source = $source; Entries = $entries }
 }
@@ -858,34 +926,50 @@ function Get-StaleDcMetadata {
         $c.Sources += [string]$dc.DiscoverySource
     }
 
-    # 2. DC computer accounts per domain.
+    # 2. DC computer accounts per domain (ActiveDirectory module, failing over to another
+    # DC and then to LDAP when AD Web Services cannot be reached).
     $accountsRaw = [ordered]@{}
+    $timeout = [int](Get-OptionValue -Context $Context -Name 'TimeoutSeconds' -Default 60)
     foreach ($domainName in $domains) {
-        $server = Get-DomainQueryServer -Context $Context -Domain $domainName
-        try {
-            $accounts = Get-StaleDcComputerAccounts -Domain $domainName -Server $server
-            $accountsRaw[$domainName] = $accounts.Computers
-            if ($accounts.Note) { $gaps += ($domainName + ': ' + $accounts.Note) }
-            foreach ($computer in @($accounts.Computers)) {
-                $c = Find-StaleCandidate -List $list -HostName ([string](Get-PropertyValue -InputObject $computer -Name 'dNSHostName')) -Name ([string](Get-PropertyValue -InputObject $computer -Name 'Name')) -Domain $domainName
-                $c.ComputerAccountPresent = $true
-                $c.ComputerObjectDN = [string](Get-PropertyValue -InputObject $computer -Name 'DistinguishedName')
-                $pgid = Get-PropertyValue -InputObject $computer -Name 'primaryGroupID'
-                if ($null -ne $pgid -and [string]$pgid -ne '') { $c.ComputerPrimaryGroupId = [int]$pgid }
-                $c.ComputerEnabled = Get-PropertyValue -InputObject $computer -Name 'Enabled'
-                $c.PasswordLastSet = ConvertTo-StaleUtcDate -Value (Get-PropertyValue -InputObject $computer -Name 'PasswordLastSet')
-                $logon = ConvertTo-StaleUtcDate -Value (Get-PropertyValue -InputObject $computer -Name 'LastLogonDate')
-                if ($null -eq $logon) { $logon = ConvertTo-StaleUtcDate -Value (Get-PropertyValue -InputObject $computer -Name 'lastLogonTimestamp') }
-                $c.LastLogonTimestamp = $logon
-                $serverRef = [string](@(Get-PropertyValue -InputObject $computer -Name 'serverReferenceBL') | Select-Object -First 1)
-                if ($serverRef -and -not $c.ServerObjectDN) { $c.ServerObjectDN = $serverRef }
-                $c.Sources += 'Get-ADComputer'
+        $accounts = $null
+        $accountsSource = 'Get-ADComputer'
+        $query = Invoke-AdQueryWithFailover -Context $Context -Domain $domainName -Operation 'Get-ADComputer (DC accounts)' -ScriptBlock { param($queryServer) Get-StaleDcComputerAccounts -Domain $domainName -Server $queryServer }
+        if ($query.Success) { $accounts = $query.Result }
+        else {
+            # LDAP fallback: AD Web Services could not be used for this domain.
+            $ldapErrors = @()
+            foreach ($ldapServer in @(@($query.Server, $domainName) | Where-Object { $_ } | Select-Object -Unique)) {
+                try {
+                    $accounts = Get-StaleDcComputerAccountsViaLdap -Domain $domainName -Server $ldapServer -TimeoutSeconds $timeout
+                    $accountsSource = 'LDAP (fallback)'
+                    Add-CollectionIssue -Context $Context -Module 'StaleMetadata' -Target $domainName -Operation 'Get-ADComputer (DC accounts)' -Severity Info -CollectionStatus 'Success' -Message ('Get-ADComputer failed for DC computer accounts; read through LDAP from ' + $ldapServer + ' instead. ' + $query.TriedText) -ErrorRecord $query.Error
+                    break
+                }
+                catch { $ldapErrors += ($ldapServer + ': ' + (Get-ErrorSummary -ErrorRecord $_)) }
+            }
+            if ($null -eq $accounts) {
+                $status = Get-ErrorCollectionStatus -ErrorRecord $query.Error
+                $gaps += ($domainName + ': DC computer accounts not read (' + $status + ')')
+                Add-CollectionIssue -Context $Context -Module 'StaleMetadata' -Target $domainName -Operation 'Get-ADComputer (DC accounts)' -Severity Warning -CollectionStatus $status -Message ('DC computer accounts could not be read. ' + $query.TriedText + '. LDAP fallback: ' + ($ldapErrors -join '; ')) -ErrorRecord $query.Error
+                continue
             }
         }
-        catch {
-            $status = Get-ErrorCollectionStatus -ErrorRecord $_
-            $gaps += ($domainName + ': DC computer accounts not read (' + $status + ')')
-            Add-CollectionIssue -Context $Context -Module 'StaleMetadata' -Target $domainName -Operation 'Get-ADComputer (DC accounts)' -Severity Warning -CollectionStatus $status -Message 'DC computer accounts could not be read' -ErrorRecord $_
+        $accountsRaw[$domainName] = $accounts.Computers
+        if ($accounts.Note) { $gaps += ($domainName + ': ' + $accounts.Note) }
+        foreach ($computer in @($accounts.Computers)) {
+            $c = Find-StaleCandidate -List $list -HostName ([string](Get-PropertyValue -InputObject $computer -Name 'dNSHostName')) -Name ([string](Get-PropertyValue -InputObject $computer -Name 'Name')) -Domain $domainName
+            $c.ComputerAccountPresent = $true
+            $c.ComputerObjectDN = [string](Get-PropertyValue -InputObject $computer -Name 'DistinguishedName')
+            $pgid = Get-PropertyValue -InputObject $computer -Name 'primaryGroupID'
+            if ($null -ne $pgid -and [string]$pgid -ne '') { $c.ComputerPrimaryGroupId = [int]$pgid }
+            $c.ComputerEnabled = Get-PropertyValue -InputObject $computer -Name 'Enabled'
+            $c.PasswordLastSet = ConvertTo-StaleUtcDate -Value (Get-PropertyValue -InputObject $computer -Name 'PasswordLastSet')
+            $logon = ConvertTo-StaleUtcDate -Value (Get-PropertyValue -InputObject $computer -Name 'LastLogonDate')
+            if ($null -eq $logon) { $logon = ConvertTo-StaleUtcDate -Value (Get-PropertyValue -InputObject $computer -Name 'lastLogonTimestamp') }
+            $c.LastLogonTimestamp = $logon
+            $serverRef = [string](@(Get-PropertyValue -InputObject $computer -Name 'serverReferenceBL') | Select-Object -First 1)
+            if ($serverRef -and -not $c.ServerObjectDN) { $c.ServerObjectDN = $serverRef }
+            $c.Sources += $accountsSource
         }
     }
     Add-RawJsonEvidence -Context $Context -RelativePath 'StaleMetadata\DC-Computer-Accounts.json' -InputObject $accountsRaw -Source 'Get-ADComputer -LDAPFilter (primaryGroupID 516/521 or SERVER_TRUST_ACCOUNT) and OU=Domain Controllers, per domain' -Module 'StaleMetadata'
@@ -1076,6 +1160,6 @@ function Get-StaleDcMetadata {
 }
 
 Export-ModuleMember -Function ConvertTo-StaleUtcDate, ConvertTo-StaleGuidString, Get-StaleAgeDays, Get-WorseHealth, Test-DeletedObjectReference, ConvertTo-StaleHostKey,
-New-StaleCandidate, Find-StaleCandidate, Get-StaleDcAssessment, Get-StaleDnsRecordAssessment, ConvertFrom-StaleDnsRecord, Get-StaleDcComputerAccounts,
+New-StaleCandidate, Find-StaleCandidate, Get-StaleDcAssessment, Get-StaleDnsRecordAssessment, ConvertFrom-StaleDnsRecord, Get-StaleDcComputerAccounts, Get-StaleDcComputerAccountsViaLdap,
 Get-StaleSitesObjects, Get-StaleReplicationEvidence, Get-StaleFsmoHolders, Test-StaleCandidateReachability, Get-StaleDnsServerForDomain,
 Get-StaleDnsRecordRows, Get-StaleSysvolMemberRows, Get-StaleDcMetadata

@@ -4,7 +4,8 @@
 
     Primary: repadmin /showrepl * /csv (structured CSV) and repadmin /replsummary.
     Structured cross-check: Get-ADReplicationPartnerMetadata and Get-ADReplicationFailure
-    per DC. If repadmin.exe is missing, the AD module cmdlets alone produce the file.
+    per DC; when AD Web Services cannot be reached on a DC, its inbound neighbors are read
+    over RPC (DomainController.GetAllReplicationNeighbors) instead. If repadmin.exe is missing, the AD module cmdlets alone produce the file.
     Raw evidence: replsummary, showrepl CSV, showconn and queue.
     Nothing here starts replication or a KCC run.
 #>
@@ -171,38 +172,78 @@ function Get-ReplicationInventory {
         $progressIndex++
         Write-CollectorItemProgress -Context $Context -Activity 'Reading replication partners' -Item $dc.HostName -Index $progressIndex -Total $progressItems.Count
         $short = Get-ShortHostName -HostName $dc.HostName
-        try {
-            $metadata = @(Get-ADReplicationPartnerMetadata -Target $dc.HostName -PartnerType Inbound -Partition '*' -ErrorAction Stop)
-            $failures = @()
-            try { $failures = @(Get-ADReplicationFailure -Target $dc.HostName -ErrorAction Stop) } catch { }
-            Add-RawJsonEvidence -Context $Context -RelativePath ('ReplPartners\' + $dc.HostName + '.json') -InputObject ([ordered]@{ PartnerMetadata = $metadata; Failures = $failures }) -Source ('Get-ADReplicationPartnerMetadata -Target ' + $dc.HostName + ' -PartnerType Inbound -Partition *; Get-ADReplicationFailure') -Module 'Replication'
-            foreach ($m in $metadata) {
-                $partnerDN = [string](Get-PropertyValue -InputObject $m -Name 'Partner')
-                $sourceShort = (Get-RdnValue -DistinguishedName $partnerDN -Index 1).ToUpperInvariant()
-                $partition = [string](Get-PropertyValue -InputObject $m -Name 'Partition')
-                $failure = @($failures | Where-Object { [string](Get-PropertyValue -InputObject $_ -Name 'Partner') -eq $partnerDN }) | Select-Object -First 1
-                $key = ($short + '|' + $partition + '|' + $sourceShort).ToLowerInvariant()
-                $adRows[$key] = [pscustomobject]@{
-                    DestinationDC       = $short
-                    NamingContext       = $partition
-                    SourceDC            = $sourceShort
-                    SourceSite          = (Get-RdnValue -DistinguishedName $partnerDN -Index 3)
-                    LastAttempt         = Get-PropertyValue -InputObject $m -Name 'LastReplicationAttempt'
-                    LastSuccess         = Get-PropertyValue -InputObject $m -Name 'LastReplicationSuccess'
-                    LastResult          = Get-PropertyValue -InputObject $m -Name 'LastReplicationResult'
-                    ConsecutiveFailures = [int](Get-PropertyValue -InputObject $m -Name 'ConsecutiveReplicationFailures')
-                    Transport           = [string](Get-PropertyValue -InputObject $m -Name 'IntersiteTransportType')
-                    FailureCount        = Get-PropertyValue -InputObject $failure -Name 'FailureCount'
-                    FirstFailureTime    = Get-PropertyValue -InputObject $failure -Name 'FirstFailureTime'
+        $metadata = $null
+        $failures = @()
+        $via = ''
+        $adError = $null
+        $rpcError = $null
+        if ($dc.AdwsReachable -eq $false) {
+            Write-CollectorLog -Context $Context -Level INFO -Module 'Replication' -Target $dc.HostName -Message 'TCP 9389 (AD Web Services) was not reachable in the pre-flight check; reading replication neighbors over RPC instead of Get-ADReplicationPartnerMetadata'
+        }
+        else {
+            try {
+                $metadata = @(Get-ADReplicationPartnerMetadata -Target $dc.HostName -PartnerType Inbound -Partition '*' -ErrorAction Stop)
+                try { $failures = @(Get-ADReplicationFailure -Target $dc.HostName -ErrorAction Stop) } catch { }
+                $via = 'Get-ADReplicationPartnerMetadata'
+                Add-RawJsonEvidence -Context $Context -RelativePath ('ReplPartners\' + $dc.HostName + '.json') -InputObject ([ordered]@{ PartnerMetadata = $metadata; Failures = $failures }) -Source ('Get-ADReplicationPartnerMetadata -Target ' + $dc.HostName + ' -PartnerType Inbound -Partition *; Get-ADReplicationFailure') -Module 'Replication'
+            }
+            catch { $adError = $_ }
+        }
+        if ($null -eq $metadata) {
+            try {
+                $metadata = @(Get-ReplicationNeighborsViaRpc -HostName $dc.HostName)
+                $via = 'DomainController.GetAllReplicationNeighbors (RPC)'
+                Add-RawJsonEvidence -Context $Context -RelativePath ('ReplPartners\' + $dc.HostName + '-rpc.json') -InputObject ([ordered]@{ ReplicationNeighbors = $metadata }) -Source ('System.DirectoryServices.ActiveDirectory DomainController.GetAllReplicationNeighbors() on ' + $dc.HostName) -Module 'Replication'
+                if ($null -ne $adError) {
+                    Add-CollectionIssue -Context $Context -Module 'Replication' -Target $dc.HostName -Operation 'Get-ADReplicationPartnerMetadata' -Severity Info -CollectionStatus 'Success' -Message ('Get-ADReplicationPartnerMetadata failed on ' + $dc.HostName + '; replication neighbors were read over RPC instead') -ErrorRecord $adError
                 }
             }
-            $adStatusByDc[$short] = 'Success'
+            catch { $rpcError = $_ }
         }
-        catch {
-            $status = Get-ErrorCollectionStatus -ErrorRecord $_
+        if ($null -eq $metadata) {
+            $errorRecord = $rpcError
+            if ($null -ne $adError) { $errorRecord = $adError }
+            $status = Get-ErrorCollectionStatus -ErrorRecord $errorRecord
             $adStatusByDc[$short] = $status
-            Add-CollectionIssue -Context $Context -Module 'Replication' -Target $dc.HostName -Operation 'Get-ADReplicationPartnerMetadata' -Severity Warning -CollectionStatus $status -Message 'Replication partner metadata could not be read' -ErrorRecord $_
+            $parts = @()
+            if ($null -ne $adError) { $parts += ('AD Web Services: ' + (Get-ErrorSummary -ErrorRecord $adError)) }
+            elseif ($dc.AdwsReachable -eq $false) { $parts += 'AD Web Services: TCP 9389 not reachable (pre-flight)' }
+            if ($null -ne $rpcError) { $parts += ('RPC: ' + (Get-ErrorSummary -ErrorRecord $rpcError)) }
+            Add-CollectionIssue -Context $Context -Module 'Replication' -Target $dc.HostName -Operation 'Get-ADReplicationPartnerMetadata; GetAllReplicationNeighbors (RPC)' -Severity Warning -CollectionStatus $status -Message ('Replication partner metadata could not be read from ' + $dc.HostName + ' (' + ($parts -join '; ') + ')')
+            continue
         }
+
+        foreach ($m in $metadata) {
+            $partnerDN = [string](Get-PropertyValue -InputObject $m -Name 'Partner')
+            $sourceSite = ''
+            if ($partnerDN) {
+                $sourceShort = (Get-RdnValue -DistinguishedName $partnerDN -Index 1).ToUpperInvariant()
+                $sourceSite = Get-RdnValue -DistinguishedName $partnerDN -Index 3
+            }
+            else {
+                $sourceShort = Get-ShortHostName -HostName ([string](Get-PropertyValue -InputObject $m -Name 'PartnerHostName'))
+                if ($dcByShort.ContainsKey($sourceShort)) { $sourceSite = [string]$dcByShort[$sourceShort].Site }
+            }
+            $partition = [string](Get-PropertyValue -InputObject $m -Name 'Partition')
+            $failure = $null
+            if ($partnerDN) { $failure = @($failures | Where-Object { [string](Get-PropertyValue -InputObject $_ -Name 'Partner') -eq $partnerDN }) | Select-Object -First 1 }
+            $key = ($short + '|' + $partition + '|' + $sourceShort).ToLowerInvariant()
+            $adRows[$key] = [pscustomobject]@{
+                DestinationDC       = $short
+                NamingContext       = $partition
+                SourceDC            = $sourceShort
+                SourceSite          = $sourceSite
+                LastAttempt         = Get-PropertyValue -InputObject $m -Name 'LastReplicationAttempt'
+                LastSuccess         = Get-PropertyValue -InputObject $m -Name 'LastReplicationSuccess'
+                LastResult          = Get-PropertyValue -InputObject $m -Name 'LastReplicationResult'
+                ConsecutiveFailures = [int](Get-PropertyValue -InputObject $m -Name 'ConsecutiveReplicationFailures')
+                Transport           = [string](Get-PropertyValue -InputObject $m -Name 'IntersiteTransportType')
+                FailureCount        = Get-PropertyValue -InputObject $failure -Name 'FailureCount'
+                FirstFailureTime    = Get-PropertyValue -InputObject $failure -Name 'FirstFailureTime'
+                Via                 = $via
+            }
+        }
+        $adStatusByDc[$short] = 'Success'
     }
 
     $emitted = @{}
@@ -265,7 +306,7 @@ function Get-ReplicationInventory {
             HealthStatus           = (Get-ReplicationHealth -ConsecutiveFailures $row.NumberOfFailures -LastResult $row.LastFailureStatus -TombstoneRisk $risk)
         }
         $sourceText = 'repadmin /showrepl * /csv'
-        if ($null -ne $ad) { $sourceText = $sourceText + '; Get-ADReplicationPartnerMetadata' }
+        if ($null -ne $ad) { $sourceText = $sourceText + '; ' + $ad.Via }
         New-CollectorRecord -Context $Context -Source $sourceText -CollectionStatus 'Success' -Domain $domainName -SourceServer $(if ($null -ne $dc) { $dc.HostName } else { $row.DestinationDC }) -Data $data
     }
 
@@ -283,7 +324,9 @@ function Get-ReplicationInventory {
         if ($null -ne $dc) { $domainName = $dc.Domain; $siteName = $dc.Site }
         $crossCheck = 'NotAvailable'
         if ($repadminRows.Count -gt 0) { $crossCheck = 'Mismatch' }
-        New-CollectorRecord -Context $Context -Source 'Get-ADReplicationPartnerMetadata; Get-ADReplicationFailure' -CollectionStatus 'Success' -Domain $domainName -SourceServer $(if ($null -ne $dc) { $dc.HostName } else { $ad.DestinationDC }) -Data ([ordered]@{
+        $adSource = 'Get-ADReplicationPartnerMetadata; Get-ADReplicationFailure'
+        if ($ad.Via -ne 'Get-ADReplicationPartnerMetadata') { $adSource = $ad.Via }
+        New-CollectorRecord -Context $Context -Source $adSource -CollectionStatus 'Success' -Domain $domainName -SourceServer $(if ($null -ne $dc) { $dc.HostName } else { $ad.DestinationDC }) -Data ([ordered]@{
                 DestinationDC         = $ad.DestinationDC
                 DestinationSite       = $siteName
                 NamingContext         = $ad.NamingContext
@@ -301,7 +344,7 @@ function Get-ReplicationInventory {
                 SourceLargestDelta    = $deltaBySource[$ad.SourceDC]
                 ReportedFailureCount  = $ad.FailureCount
                 FirstFailureTimeUtc   = (ConvertTo-IsoUtcString -Value $ad.FirstFailureTime)
-                PrimarySource         = 'Get-ADReplicationPartnerMetadata'
+                PrimarySource         = $ad.Via
                 CrossCheckStatus      = $crossCheck
                 CrossCheckDetail      = $(if ($repadminRows.Count -gt 0) { 'Link not present in repadmin /showrepl output' } else { 'repadmin not available' })
                 HealthStatus          = (Get-ReplicationHealth -ConsecutiveFailures $ad.ConsecutiveFailures -LastResult $ad.LastResult -TombstoneRisk $risk)
