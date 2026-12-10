@@ -121,15 +121,16 @@ function Get-DomainInventory {
         $details = @()
         $status = 'Success'
         $domain = $null
-        $domainServer = Get-DomainQueryServer -Context $Context -Domain $domainName
-        try {
-            $domain = Get-ADDomain -Identity $domainName -Server $domainServer -ErrorAction Stop
+        $query = Invoke-AdQueryWithFailover -Context $Context -Domain $domainName -Operation 'Get-ADDomain' -ScriptBlock { param($queryServer) Get-ADDomain -Identity $domainName -Server $queryServer -ErrorAction Stop }
+        $domainServer = $query.Server
+        if ($query.Success) {
+            $domain = $query.Result
             $environment.DomainObjects[$domainName] = $domain
         }
-        catch {
-            $failure = Get-ErrorCollectionStatus -ErrorRecord $_
-            Add-CollectionIssue -Context $Context -Module 'ForestDomain' -Target $domainName -Operation 'Get-ADDomain' -Severity Warning -CollectionStatus $failure -Message 'Get-ADDomain failed; trying LDAP' -ErrorRecord $_
-            Get-DomainInventoryViaLdap -Context $Context -DomainName $domainName -FailureStatus $failure -FailureDetail (Get-ErrorSummary -ErrorRecord $_)
+        else {
+            $failure = Get-ErrorCollectionStatus -ErrorRecord $query.Error
+            Add-CollectionIssue -Context $Context -Module 'ForestDomain' -Target $domainName -Operation 'Get-ADDomain' -Severity Warning -CollectionStatus $failure -Message ('Get-ADDomain failed; trying LDAP. ' + $query.TriedText) -ErrorRecord $query.Error
+            Get-DomainInventoryViaLdap -Context $Context -DomainName $domainName -FailureStatus $failure -FailureDetail (Get-ErrorSummary -ErrorRecord $query.Error)
             continue
         }
 

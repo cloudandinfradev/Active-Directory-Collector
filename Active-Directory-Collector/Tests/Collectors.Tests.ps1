@@ -209,6 +209,7 @@ Describe 'Findings from the first lab run' {
     }
 
     It 'uses the DC locator first and caches the answer per domain' {
+        Mock -ModuleName Core -CommandName Test-TcpPortBatch -MockWith { foreach ($t in $Targets) { [pscustomobject]@{ ComputerName = $t.ComputerName; Port = [int]$t.Port; Reachable = $true; Method = 'TcpClient'; Detail = '' } } }
         $context = New-TestContext
         Get-DomainQueryServer -Context $context -Domain 'child.example.local' | Should -Be 'cdc01.child.example.local'
         $context.DomainQueryServers['child.example.local'] | Should -Be 'cdc01.child.example.local'
@@ -216,6 +217,7 @@ Describe 'Findings from the first lab run' {
 
     It 'falls back to a discovered DC, then the discovery server, when the locator fails' {
         Mock -ModuleName Core -CommandName Get-ADDomainController -MockWith { throw 'The server is not operational' }
+        Mock -ModuleName Core -CommandName Test-TcpPortBatch -MockWith { foreach ($t in $Targets) { [pscustomobject]@{ ComputerName = $t.ComputerName; Port = [int]$t.Port; Reachable = $true; Method = 'TcpClient'; Detail = '' } } }
         $context = New-TestContext
         $context.Environment.DomainControllers = @(New-TestDcDescriptor -Name 'DC02' -IPv4 '10.0.0.11')
         Get-DomainQueryServer -Context $context -Domain 'example.local' | Should -Be 'dc02.example.local'
@@ -266,6 +268,108 @@ Describe 'Findings from the first lab run' {
         $cert = @(Test-DomainControllerPorts -Context $context | Where-Object { $_.CheckType -eq 'LDAPSCertificate' })
         $cert[0].CollectionStatus | Should -Not -Be 'Success'
         $cert[0].HealthStatus | Should -Be 'NotAssessed'
+    }
+}
+
+Describe 'AD Web Services server selection and fallbacks (first customer run)' {
+    BeforeAll {
+        $script:ServerDown = 'Unable to contact the server. This may be because this server does not exist, it is currently down, or it does not have the Active Directory Web Services running.'
+        Mock -ModuleName Core -CommandName Test-TcpPortBatch -MockWith { foreach ($t in $Targets) { [pscustomobject]@{ ComputerName = $t.ComputerName; Port = [int]$t.Port; Reachable = $false; Method = 'TcpClient'; Detail = 'synthetic' } } }
+    }
+
+    It 'skips a DC whose TCP 9389 was closed in pre-flight and logs the DCs tried' {
+        $context = New-TestContext
+        $context.Environment.DomainControllers = @((New-TestDcDescriptor -Name 'DC01'), (New-TestDcDescriptor -Name 'DC02' -IPv4 '10.0.0.11'))
+        $context.Environment.DomainControllers[0].AdwsReachable = $false
+        Get-DomainQueryServer -Context $context -Domain 'example.local' | Should -Be 'dc02.example.local'
+        Get-DomainQueryServerAttemptText -Context $context -Domain 'example.local' | Should -Match 'dc01\.example\.local .*9389'
+        $context.AdwsUnavailable.ContainsKey('example.local') | Should -BeFalse
+    }
+
+    It 'skips a DC whose AD Web Services does not answer' {
+        Mock -ModuleName Core -CommandName Get-ADRootDSE -ParameterFilter { $Server -eq 'dc01.example.local' } -MockWith { throw $script:ServerDown }
+        $context = New-TestContext
+        $context.Environment.DomainControllers = @((New-TestDcDescriptor -Name 'DC01'), (New-TestDcDescriptor -Name 'DC02' -IPv4 '10.0.0.11'))
+        Get-DomainQueryServer -Context $context -Domain 'example.local' | Should -Be 'dc02.example.local'
+        $context.FailedAdwsServers.ContainsKey('dc01.example.local') | Should -BeTrue
+    }
+
+    It 'flags the domain when no DC answers AD Web Services' {
+        Mock -ModuleName Core -CommandName Get-ADRootDSE -MockWith { throw $script:ServerDown }
+        $context = New-TestContext
+        $context.Environment.DomainControllers = @((New-TestDcDescriptor -Name 'DC01'), (New-TestDcDescriptor -Name 'DC02' -IPv4 '10.0.0.11'))
+        Get-DomainQueryServer -Context $context -Domain 'example.local' | Should -Be 'dc01.example.local'
+        $context.AdwsUnavailable.ContainsKey('example.local') | Should -BeTrue
+    }
+
+    It 'retries a query on another DC when the first cannot be contacted, but not on other errors' {
+        $context = New-TestContext
+        $context.Environment.DomainControllers = @((New-TestDcDescriptor -Name 'DC01'), (New-TestDcDescriptor -Name 'DC02' -IPv4 '10.0.0.11'))
+        $result = Invoke-AdQueryWithFailover -Context $context -Domain 'example.local' -Operation 'Test' -ScriptBlock { param($s) if ($s -eq 'dc01.example.local') { throw $script:ServerDown }; 'answered by ' + $s }
+        $result.Success | Should -BeTrue
+        $result.Result | Should -Be 'answered by dc02.example.local'
+        @($result.ServersTried) | Should -Be @('dc01.example.local', 'dc02.example.local')
+
+        $context = New-TestContext
+        $context.Environment.DomainControllers = @((New-TestDcDescriptor -Name 'DC01'), (New-TestDcDescriptor -Name 'DC02' -IPv4 '10.0.0.11'))
+        $denied = Invoke-AdQueryWithFailover -Context $context -Domain 'example.local' -ScriptBlock { param($s) throw 'Access is denied' }
+        $denied.Success | Should -BeFalse
+        @($denied.ServersTried).Count | Should -Be 1
+        Get-ErrorCollectionStatus -ErrorRecord $denied.Error | Should -Be 'AccessDenied'
+    }
+
+    It 'reads trusts through LDAP when Get-ADTrust cannot reach AD Web Services' {
+        Mock -ModuleName Trusts -CommandName Get-ADTrust -MockWith { throw $script:ServerDown }
+        Mock -ModuleName Trusts -CommandName Invoke-ReadOnlyNativeTool -MockWith { [pscustomobject]@{ Available = $false; StdOut = @(); StdErr = @() } }
+        Mock -ModuleName Trusts -CommandName Invoke-LdapSearch -MockWith {
+            [pscustomobject]@{ name = 'partner.example'; trustPartner = 'partner.example'; flatName = 'PARTNER'; trustDirection = 3; trustType = 2; trustAttributes = 8; securityIdentifier = $null; 'msDS-SupportedEncryptionTypes' = 24; whenCreated = (Get-Date); whenChanged = (Get-Date); distinguishedName = 'CN=partner.example,CN=System,DC=example,DC=local' }
+        }
+        $context = New-TestContext
+        $context.Environment.DomainControllers = @((New-TestDcDescriptor -Name 'DC01'), (New-TestDcDescriptor -Name 'DC02' -IPv4 '10.0.0.11'))
+        $rows = @(Get-TrustInventory -Context $context)
+        $rows.Count | Should -Be 1
+        $rows[0].Source | Should -Match '^LDAP \(fallback\)'
+        $rows[0].CollectionStatus | Should -Be 'Success'
+        $rows[0].TrustCategory | Should -Be 'Forest'
+        $rows[0].Direction | Should -Be 'BiDirectional'
+        $issue = @($context.Issues | Where-Object { $_.Module -eq 'Trusts' })
+        $issue.Count | Should -Be 1
+        $issue[0].Severity | Should -Be 'Info'
+        $issue[0].Message | Should -Match 'dc01\.example\.local'
+        $issue[0].Message | Should -Match 'dc02\.example\.local'
+    }
+
+    It 'reads DC computer accounts through LDAP when Get-ADComputer cannot reach AD Web Services' {
+        Mock -ModuleName StaleMetadata -CommandName Get-ADComputer -MockWith { throw $script:ServerDown }
+        Mock -ModuleName StaleMetadata -CommandName Invoke-LdapSearch -MockWith {
+            if ($SearchBase -like 'OU=Domain Controllers,*') { return }
+            [pscustomobject]@{ name = 'DC01'; distinguishedName = 'CN=DC01,OU=Domain Controllers,DC=example,DC=local'; dNSHostName = 'dc01.example.local'; pwdLastSet = (Get-Date).AddDays(-3).ToFileTimeUtc(); lastLogonTimestamp = (Get-Date).AddDays(-1).ToFileTimeUtc(); primaryGroupID = 516; serverReferenceBL = 'CN=DC01,CN=Servers,CN=HQ,CN=Sites,CN=Configuration,DC=example,DC=local'; userAccountControl = 532480; operatingSystem = 'Windows Server 2022 Datacenter'; whenCreated = (Get-Date).AddYears(-1); whenChanged = (Get-Date) }
+        }
+        $accounts = Get-StaleDcComputerAccountsViaLdap -Domain 'example.local' -Server 'dc01.example.local'
+        @($accounts.Computers).Count | Should -Be 1
+        $accounts.Computers[0].Enabled | Should -BeTrue
+        $accounts.Computers[0].PasswordLastSet | Should -BeOfType [datetime]
+        [int]$accounts.Computers[0].primaryGroupID | Should -Be 516
+    }
+
+    It 'reads replication neighbors over RPC when Get-ADReplicationPartnerMetadata cannot reach the DC' {
+        Mock -ModuleName Replication -CommandName Invoke-ReadOnlyNativeTool -MockWith { [pscustomobject]@{ Available = $false; StdOut = @(); StdErr = @() } }
+        Mock -ModuleName Replication -CommandName Get-ADReplicationPartnerMetadata -MockWith { throw $script:ServerDown }
+        Mock -ModuleName Replication -CommandName Get-ReplicationNeighborsViaRpc -MockWith {
+            $partner = 'dc02.example.local'
+            if ($HostName -eq 'dc02.example.local') { $partner = 'dc01.example.local' }
+            [pscustomobject]@{ Server = $HostName; Partner = ''; PartnerHostName = $partner; Partition = 'DC=example,DC=local'; LastReplicationAttempt = (Get-Date).AddMinutes(-5); LastReplicationSuccess = (Get-Date).AddMinutes(-5); LastReplicationResult = 0; ConsecutiveReplicationFailures = 0; IntersiteTransportType = 'Rpc'; PartnerType = 'Inbound' }
+        }
+        $context = New-TestContext
+        $context.Environment.DomainControllers = @((New-TestDcDescriptor -Name 'DC01'), (New-TestDcDescriptor -Name 'DC02' -IPv4 '10.0.0.11' -Site 'Branch1'))
+        $context.Environment.DomainControllers[1].AdwsReachable = $false
+        $rows = @(Get-ReplicationInventory -Context $context)
+        $rows.Count | Should -Be 2
+        @($rows | Where-Object { $_.CollectionStatus -ne 'Success' }).Count | Should -Be 0
+        ($rows | Where-Object { $_.DestinationDC -eq 'DC01' }).SourceSite | Should -Be 'Branch1'
+        ($rows | Where-Object { $_.DestinationDC -eq 'DC01' }).PrimarySource | Should -Match 'RPC'
+        Should -Invoke -ModuleName Replication -CommandName Get-ADReplicationPartnerMetadata -Times 1 -Exactly
+        @($context.Issues | Where-Object { $_.Severity -eq 'Warning' }).Count | Should -Be 0
     }
 }
 
