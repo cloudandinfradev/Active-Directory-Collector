@@ -27,6 +27,16 @@
   `repadmin /showbackup`. Windows Server Backup (`wbadmin`, Microsoft-Windows-Backup event log)
   is not checked. Product-specific checks are recorded as NotAssessed.
 
+- **Windows Server 2008 R2 is supported with reduced coverage.** On a 2008 R2 collector
+  host, the Get-ADReplicationSite / Subnet / SiteLink / SiteLinkBridge cmdlets and
+  Resolve-DnsName do not exist, so `08`, `09`, `10` (except the IP transport row) and `23`
+  are NotTested; Get-ADReplicationPartnerMetadata and Get-ADReplicationAttributeMetadata are
+  replaced by RPC replication neighbors and `repadmin /showbackup`; host name lookups use
+  the system resolver (which also reads the hosts file). For 2008 R2 Domain Controllers,
+  DNS uses `root\MicrosoftDNS` only, stale DNS records are read from a newer DNS server or
+  are NotTested, and a failed LDAPS handshake is NotAssessed because it may be a TLS 1.0
+  mismatch. A 2008 R2 DC is detected from `operatingSystemVersion` (6.1 or lower) in AD.
+
 ## Health thresholds (assumptions)
 
 These thresholds are applied to the `HealthStatus` columns. They are reasonable defaults,

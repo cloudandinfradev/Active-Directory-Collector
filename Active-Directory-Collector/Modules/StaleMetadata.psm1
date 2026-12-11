@@ -523,10 +523,11 @@ function Get-StaleReplicationEvidence {
     else {
         $source = 'Get-ADReplicationPartnerMetadata (direct)'
         $usedRpc = $false
+        $partnerCmdletAvailable = Test-CollectorCommand -Context $Context -Name 'Get-ADReplicationPartnerMetadata'
         foreach ($dc in @($LiveDcs)) {
             $metadata = $null
             $adError = $null
-            if ((Get-PropertyValue -InputObject $dc -Name 'AdwsReachable') -ne $false) {
+            if ($partnerCmdletAvailable -and (Get-PropertyValue -InputObject $dc -Name 'AdwsReachable') -ne $false) {
                 try { $metadata = @(Get-ADReplicationPartnerMetadata -Target $dc.HostName -PartnerType Inbound -Partition '*' -ErrorAction Stop) }
                 catch { $adError = $_ }
             }
@@ -619,9 +620,35 @@ function Test-StaleCandidateReachability {
     $toProbe = @()
     $index = 0
     $withHost = @($Candidates | Where-Object { $_.HostName })
+    $resolveDnsNameAvailable = Test-CollectorCommand -Context $Context -Name 'Resolve-DnsName'
+    $fullLanguage = Test-FullLanguageMode
     foreach ($c in $withHost) {
         $index++
         Write-CollectorItemProgress -Context $Context -Activity 'Checking DC names and ports' -Item $c.HostName -Index $index -Total $withHost.Count
+        if (-not $resolveDnsNameAvailable) {
+            # Windows Server 2008 R2 host: no Resolve-DnsName. Use the system resolver when it
+            # can run, else leave ResolvesInDns unknown and probe the ports anyway, so a DC is
+            # never called unreachable only because this host lacks the cmdlet.
+            if ($fullLanguage) {
+                try {
+                    $addresses = @(Resolve-HostNameViaSystem -HostName $c.HostName)
+                    $c.ResolvesInDns = ($addresses.Count -gt 0)
+                    $raw += [ordered]@{ HostName = $c.HostName; Check = 'Resolve-DnsName'; Method = 'System.Net.Dns (Resolve-DnsName not available)'; Result = $c.ResolvesInDns; Addresses = $addresses; Error = '' }
+                    if ($c.ResolvesInDns) { $toProbe += $c } else { $c.ReachabilityDetail = 'DNS returned no address' }
+                }
+                catch {
+                    $c.ResolvesInDns = $false
+                    $c.ReachabilityDetail = 'DNS (system resolver): ' + (Get-ErrorSummary -ErrorRecord $_)
+                    $raw += [ordered]@{ HostName = $c.HostName; Check = 'Resolve-DnsName'; Method = 'System.Net.Dns (Resolve-DnsName not available)'; Result = $false; Addresses = @(); Error = (Get-ErrorSummary -ErrorRecord $_) }
+                }
+            }
+            else {
+                $c.ResolvesInDns = $null
+                $raw += [ordered]@{ HostName = $c.HostName; Check = 'Resolve-DnsName'; Result = $null; Addresses = @(); Error = 'Resolve-DnsName is not available on this host' }
+                $toProbe += $c
+            }
+            continue
+        }
         try {
             $records = @(Resolve-DnsName -Name $c.HostName -Type A_AAAA -DnsOnly -QuickTimeout -ErrorAction Stop)
             $addresses = @($records | ForEach-Object { [string](Get-PropertyValue -InputObject $_ -Name 'IPAddress') } | Where-Object { $_ })
@@ -658,8 +685,14 @@ function Get-StaleDnsServerForDomain {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)] [hashtable]$Context, [Parameter(Mandatory = $true)] [string]$Domain)
     if ($Context.ContainsKey('DnsTargets') -and $null -ne $Context.DnsTargets) {
-        $match = @($Context.DnsTargets | Where-Object { $_.IsDomainController -and $_.Domain -eq $Domain -and @($_.Roles) -notcontains 'DC (DNS role unknown)' }) | Select-Object -First 1
-        if ($null -eq $match) { $match = @($Context.DnsTargets | Where-Object { $_.IsDomainController -and $_.Domain -eq $Domain }) | Select-Object -First 1 }
+        # Prefer a DC that runs DNS and is not Windows Server 2008 R2, which the DnsServer
+        # module cannot read.
+        $candidates = @($Context.DnsTargets | Where-Object { $_.IsDomainController -and $_.Domain -eq $Domain })
+        $known = @($candidates | Where-Object { @($_.Roles) -notcontains 'DC (DNS role unknown)' })
+        $match = @($known | Where-Object { -not (Test-LegacyDomainController -Context $Context -HostName ([string]$_.Name)) }) | Select-Object -First 1
+        if ($null -eq $match) { $match = @($candidates | Where-Object { -not (Test-LegacyDomainController -Context $Context -HostName ([string]$_.Name)) }) | Select-Object -First 1 }
+        if ($null -eq $match) { $match = $known | Select-Object -First 1 }
+        if ($null -eq $match) { $match = $candidates | Select-Object -First 1 }
         if ($null -ne $match) { return [string]$match.Name }
     }
     Get-DomainQueryServer -Context $Context -Domain $Domain
@@ -707,15 +740,25 @@ function Get-StaleDnsRecordRows {
         $zoneName = $zone.Zone
         $server = $zone.Server
         $suffix = ''
+        if (Test-LegacyDomainController -Context $Context -HostName $server) {
+            New-CollectorRecord -Context $Context -Source $source -CollectionStatus 'NotTested' -Domain $zone.Domain -SourceServer $server -Data ([ordered]@{ CheckType = 'DnsZone'; Finding = 'NotChecked'; DnsServer = $server; DnsZone = $zone.Zone; HealthStatus = 'NotAssessed' }) -Detail ('The only DNS server found for ' + $zone.Zone + ' (' + $server + ') runs Windows Server 2008 R2, which the DnsServer module does not support: DC locator DNS records were not checked. dnscmd output under Raw-Evidence\dnscmd is kept')
+            continue
+        }
         $zoneFound = $true
+        $zoneError = $null
         try { $zoneFound = (@(Get-DnsServerZone -ComputerName $server -Name $zoneName -ErrorAction Stop | Where-Object { [string]$_.ZoneName -eq $zoneName }).Count -gt 0) }
-        catch { $zoneFound = $false }
-        if (-not $zoneFound -and $zone.Kind -eq 'Msdcs') {
+        catch { $zoneFound = $false; if (-not (Test-NotFoundError -ErrorRecord $_)) { $zoneError = $_ } }
+        if (-not $zoneFound -and $null -eq $zoneError -and $zone.Kind -eq 'Msdcs') {
             # _msdcs not delegated: its records live in the forest root zone under _msdcs.
             $zoneName = [string]$environment.Forest
             $suffix = '._msdcs'
             try { $zoneFound = (@(Get-DnsServerZone -ComputerName $server -Name $zoneName -ErrorAction Stop | Where-Object { [string]$_.ZoneName -eq $zoneName }).Count -gt 0) }
-            catch { $zoneFound = $false }
+            catch { $zoneFound = $false; if (-not (Test-NotFoundError -ErrorRecord $_)) { $zoneError = $_ } }
+        }
+        if ($null -ne $zoneError) {
+            # The server could not be read at all: say so, rather than that the zone is missing.
+            New-CollectorRecord -Context $Context -Source $source -CollectionStatus (Get-ErrorCollectionStatus -ErrorRecord $zoneError) -Domain $zone.Domain -SourceServer $server -Data ([ordered]@{ CheckType = 'DnsZone'; Finding = 'NotChecked'; DnsServer = $server; DnsZone = $zone.Zone; HealthStatus = 'NotAssessed' }) -Detail ('Get-DnsServerZone failed on ' + $server + ': ' + (Get-ErrorSummary -ErrorRecord $zoneError))
+            continue
         }
         if (-not $zoneFound) {
             New-CollectorRecord -Context $Context -Source $source -CollectionStatus 'NoData' -Domain $zone.Domain -SourceServer $server -Data ([ordered]@{ CheckType = 'DnsZone'; Finding = 'ZoneNotFound'; DnsServer = $server; DnsZone = $zone.Zone; HealthStatus = 'NotAssessed' }) -Detail ('Zone ' + $zone.Zone + ' is not hosted on ' + $server)

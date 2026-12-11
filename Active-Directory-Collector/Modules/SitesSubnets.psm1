@@ -32,23 +32,50 @@ function Get-SiteLinkOptionNames {
     , $names
 }
 
+function New-CmdletNotAvailableRecord {
+    <#
+    .SYNOPSIS
+        A NotTested record for a check whose cmdlet does not exist on this host (the
+        Get-ADReplication* topology cmdlets ship with Windows Server 2012 and later).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [hashtable]$Context,
+        [Parameter(Mandatory = $true)] [string]$Cmdlet,
+        [System.Collections.IDictionary]$Data = ([ordered]@{})
+    )
+    $Data['HealthStatus'] = 'NotAssessed'
+    New-CollectorRecord -Context $Context -Source $Cmdlet -CollectionStatus 'NotTested' -Domain $Context.Environment.ForestRootDomain -SourceServer $Context.Environment.DiscoveryServer -Data $Data -Detail ($Cmdlet + ' is not available on this host (it ships with Windows Server 2012 and later); not collected')
+}
+
 function Get-SiteInventory {
     <# .SYNOPSIS Builds 08-Sites.csv. #>
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)] [hashtable]$Context)
 
     $server = $Context.Environment.DiscoveryServer
-    $sites = @(Get-ADReplicationSite -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)
-    Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationSite.json' -InputObject @($sites) -Source ('Get-ADReplicationSite -Filter * -Properties * -Server ' + $server) -Module 'SitesSubnets'
+    $cmdletAvailable = Test-CollectorCommand -Context $Context -Name 'Get-ADReplicationSite'
+    $sites = @()
+    if ($cmdletAvailable) {
+        $sites = @(Get-ADReplicationSite -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)
+        Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationSite.json' -InputObject @($sites) -Source ('Get-ADReplicationSite -Filter * -Properties * -Server ' + $server) -Module 'SitesSubnets'
+    }
     $links = @()
-    try { $links = @(Get-ADReplicationSiteLink -Filter '*' -Properties 'SitesIncluded' -Server $server -ErrorAction Stop) }
-    catch { Write-CollectorLog -Context $Context -Level WARN -Module 'SitesSubnets' -Message ('Site links for the site cross-reference: ' + (Get-ErrorSummary -ErrorRecord $_)) }
+    if ($cmdletAvailable) {
+        try { $links = @(Get-ADReplicationSiteLink -Filter '*' -Properties 'SitesIncluded' -Server $server -ErrorAction Stop) }
+        catch { Write-CollectorLog -Context $Context -Level WARN -Module 'SitesSubnets' -Message ('Site links for the site cross-reference: ' + (Get-ErrorSummary -ErrorRecord $_)) }
+    }
 
     try {
         $istg = Invoke-ReadOnlyNativeTool -Tool 'repadmin' -Arguments @('/istg', '*') -TimeoutSeconds 300 -Context $Context
         if ($istg.Available) { Add-RawEvidence -Context $Context -RelativePath 'repadmin-istg.txt' -Lines (Get-NativeEvidenceLines -Result $istg) -Source 'repadmin /istg *' -Module 'SitesSubnets' }
     }
     catch { }
+
+    if (-not $cmdletAvailable) {
+        New-CmdletNotAvailableRecord -Context $Context -Cmdlet 'Get-ADReplicationSite'
+        return
+    }
 
     foreach ($site in $sites) {
         $siteName = [string]$site.Name
@@ -118,6 +145,10 @@ function Get-SubnetInventory {
     param([Parameter(Mandatory = $true)] [hashtable]$Context)
 
     $server = $Context.Environment.DiscoveryServer
+    if (-not (Test-CollectorCommand -Context $Context -Name 'Get-ADReplicationSubnet')) {
+        New-CmdletNotAvailableRecord -Context $Context -Cmdlet 'Get-ADReplicationSubnet' -Data ([ordered]@{ RecordType = 'Subnet' })
+        return
+    }
     $subnets = @(Get-ADReplicationSubnet -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)
     Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationSubnet.json' -InputObject @($subnets) -Source ('Get-ADReplicationSubnet -Filter * -Properties * -Server ' + $server) -Module 'SitesSubnets'
     $normalised = @()
@@ -188,51 +219,57 @@ function Get-SiteLinkInventory {
 
     $server = $Context.Environment.DiscoveryServer
     $root = $Context.Environment.ForestRootDomain
-    $links = @(Get-ADReplicationSiteLink -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)
-    Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationSiteLink.json' -InputObject @($links) -Source ('Get-ADReplicationSiteLink -Filter * -Properties * -Server ' + $server) -Module 'SitesSubnets'
-    foreach ($link in $links) {
-        $options = Get-PropertyValue -InputObject $link -Name 'Options'
-        if ($null -eq $options) { $options = Get-PropertyValue -InputObject $link -Name 'options' }
-        $optionNames = Get-SiteLinkOptionNames -Options $options
-        $schedule = Get-PropertyValue -InputObject $link -Name 'ReplicationSchedule'
-        $rawSchedule = Get-PropertyValue -InputObject $link -Name 'schedule'
-        $sites = @($link.SitesIncluded | ForEach-Object { Get-RdnValue -DistinguishedName ([string]$_) -Index 0 })
-        $health = 'Healthy'
-        $detail = ''
-        if ($sites.Count -lt 2) { $health = 'Observation'; $detail = 'Site link includes fewer than two sites' }
-        New-CollectorRecord -Context $Context -Source 'Get-ADReplicationSiteLink' -Domain $root -SourceServer $server -Data ([ordered]@{
-                RecordType                    = 'SiteLink'
-                Name                          = [string]$link.Name
-                SitesIncluded                 = $sites
-                Cost                          = (Get-PropertyValue -InputObject $link -Name 'Cost')
-                ReplicationFrequencyInMinutes = (Get-PropertyValue -InputObject $link -Name 'ReplicationFrequencyInMinutes')
-                InterSiteTransportProtocol    = [string](Get-PropertyValue -InputObject $link -Name 'InterSiteTransportProtocol')
-                OptionsRaw                    = $options
-                OptionsDecoded                = $optionNames
-                ChangeNotificationEnabled     = ($optionNames -contains 'USE_NOTIFY')
-                HasSchedule                   = ($null -ne $schedule -or $null -ne $rawSchedule)
-                ScheduleRaw                   = $rawSchedule
-                Description                   = [string](Get-PropertyValue -InputObject $link -Name 'Description')
-                HealthStatus                  = $health
-            }) -Detail $detail
-    }
+    if (Test-CollectorCommand -Context $Context -Name 'Get-ADReplicationSiteLink') {
+        $links = @(Get-ADReplicationSiteLink -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)
+        Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationSiteLink.json' -InputObject @($links) -Source ('Get-ADReplicationSiteLink -Filter * -Properties * -Server ' + $server) -Module 'SitesSubnets'
+        foreach ($link in $links) {
+            $options = Get-PropertyValue -InputObject $link -Name 'Options'
+            if ($null -eq $options) { $options = Get-PropertyValue -InputObject $link -Name 'options' }
+            $optionNames = Get-SiteLinkOptionNames -Options $options
+            $schedule = Get-PropertyValue -InputObject $link -Name 'ReplicationSchedule'
+            $rawSchedule = Get-PropertyValue -InputObject $link -Name 'schedule'
+            $sites = @($link.SitesIncluded | ForEach-Object { Get-RdnValue -DistinguishedName ([string]$_) -Index 0 })
+            $health = 'Healthy'
+            $detail = ''
+            if ($sites.Count -lt 2) { $health = 'Observation'; $detail = 'Site link includes fewer than two sites' }
+            New-CollectorRecord -Context $Context -Source 'Get-ADReplicationSiteLink' -Domain $root -SourceServer $server -Data ([ordered]@{
+                    RecordType                    = 'SiteLink'
+                    Name                          = [string]$link.Name
+                    SitesIncluded                 = $sites
+                    Cost                          = (Get-PropertyValue -InputObject $link -Name 'Cost')
+                    ReplicationFrequencyInMinutes = (Get-PropertyValue -InputObject $link -Name 'ReplicationFrequencyInMinutes')
+                    InterSiteTransportProtocol    = [string](Get-PropertyValue -InputObject $link -Name 'InterSiteTransportProtocol')
+                    OptionsRaw                    = $options
+                    OptionsDecoded                = $optionNames
+                    ChangeNotificationEnabled     = ($optionNames -contains 'USE_NOTIFY')
+                    HasSchedule                   = ($null -ne $schedule -or $null -ne $rawSchedule)
+                    ScheduleRaw                   = $rawSchedule
+                    Description                   = [string](Get-PropertyValue -InputObject $link -Name 'Description')
+                    HealthStatus                  = $health
+                }) -Detail $detail
+        }
 
-    try {
-        $bridges = @(Get-ADReplicationSiteLinkBridge -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)
-        Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationSiteLinkBridge.json' -InputObject @($bridges) -Source ('Get-ADReplicationSiteLinkBridge -Filter * -Properties * -Server ' + $server) -Module 'SitesSubnets'
-        foreach ($bridge in $bridges) {
-            New-CollectorRecord -Context $Context -Source 'Get-ADReplicationSiteLinkBridge' -Domain $root -SourceServer $server -Data ([ordered]@{
-                    RecordType                 = 'SiteLinkBridge'
-                    Name                       = [string]$bridge.Name
-                    SiteLinksIncluded          = @($bridge.SiteLinksIncluded | ForEach-Object { Get-RdnValue -DistinguishedName ([string]$_) -Index 0 })
-                    InterSiteTransportProtocol = [string](Get-PropertyValue -InputObject $bridge -Name 'InterSiteTransportProtocol')
-                    HealthStatus               = 'Healthy'
-                })
+        try {
+            $bridges = @(Get-ADReplicationSiteLinkBridge -Filter '*' -Properties '*' -Server $server -ErrorAction Stop)
+            Add-RawJsonEvidence -Context $Context -RelativePath 'Get-ADReplicationSiteLinkBridge.json' -InputObject @($bridges) -Source ('Get-ADReplicationSiteLinkBridge -Filter * -Properties * -Server ' + $server) -Module 'SitesSubnets'
+            foreach ($bridge in $bridges) {
+                New-CollectorRecord -Context $Context -Source 'Get-ADReplicationSiteLinkBridge' -Domain $root -SourceServer $server -Data ([ordered]@{
+                        RecordType                 = 'SiteLinkBridge'
+                        Name                       = [string]$bridge.Name
+                        SiteLinksIncluded          = @($bridge.SiteLinksIncluded | ForEach-Object { Get-RdnValue -DistinguishedName ([string]$_) -Index 0 })
+                        InterSiteTransportProtocol = [string](Get-PropertyValue -InputObject $bridge -Name 'InterSiteTransportProtocol')
+                        HealthStatus               = 'Healthy'
+                    })
+            }
+        }
+        catch {
+            $status = Get-ErrorCollectionStatus -ErrorRecord $_
+            New-CollectorRecord -Context $Context -Source 'Get-ADReplicationSiteLinkBridge' -CollectionStatus $status -Domain $root -SourceServer $server -Data ([ordered]@{ RecordType = 'SiteLinkBridge'; HealthStatus = 'NotAssessed' }) -Detail (Get-ErrorSummary -ErrorRecord $_)
         }
     }
-    catch {
-        $status = Get-ErrorCollectionStatus -ErrorRecord $_
-        New-CollectorRecord -Context $Context -Source 'Get-ADReplicationSiteLinkBridge' -CollectionStatus $status -Domain $root -SourceServer $server -Data ([ordered]@{ RecordType = 'SiteLinkBridge'; HealthStatus = 'NotAssessed' }) -Detail (Get-ErrorSummary -ErrorRecord $_)
+    else {
+        New-CmdletNotAvailableRecord -Context $Context -Cmdlet 'Get-ADReplicationSiteLink' -Data ([ordered]@{ RecordType = 'SiteLink' })
+        New-CmdletNotAvailableRecord -Context $Context -Cmdlet 'Get-ADReplicationSiteLinkBridge' -Data ([ordered]@{ RecordType = 'SiteLinkBridge' })
     }
 
     $transportDN = 'CN=IP,CN=Inter-Site Transports,CN=Sites,' + $Context.Environment.ConfigurationNC

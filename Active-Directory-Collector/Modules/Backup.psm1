@@ -116,11 +116,13 @@ function Get-BackupMetadata {
     catch { Add-CollectionIssue -Context $Context -Module 'Backup' -Operation 'repadmin /showbackup' -Severity Warning -Message 'repadmin /showbackup failed' -ErrorRecord $_ }
 
     $rawMetadata = @()
+    $metadataCmdletAvailable = Test-CollectorCommand -Context $Context -Name 'Get-ADReplicationAttributeMetadata'
     foreach ($target in @(Get-NamingContextTargets -Context $Context)) {
         $repadmin = $repadminByNc[$target.NamingContext.ToLowerInvariant()]
         $repadminUtc = $null
         if ($null -ne $repadmin) { $repadminUtc = $repadmin.LastBackupUtc }
         try {
+            if (-not $metadataCmdletAvailable) { throw 'Get-ADReplicationAttributeMetadata is not available on this host (it ships with Windows Server 2012 and later)' }
             $metadata = Get-ADReplicationAttributeMetadata -Object $target.NamingContext -Server $target.Server -Properties 'dSASignature' -ErrorAction Stop |
                 Where-Object { [string]$_.AttributeName -eq 'dSASignature' } | Select-Object -First 1
             $rawMetadata += [ordered]@{ NamingContext = $target.NamingContext; QueriedServer = $target.Server; Metadata = $metadata; Error = '' }

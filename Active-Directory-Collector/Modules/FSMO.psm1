@@ -47,11 +47,22 @@ function Test-FsmoHolder {
     if (-not $Holder) { return $result }
     $hostName = $Holder.ToLowerInvariant()
     $result.InDcInventory = (@($Context.Environment.DomainControllers | Where-Object { $_.HostName -eq $hostName }).Count -gt 0)
-    try {
-        $result.DnsRecords = @(Resolve-DnsName -Name $hostName -Type A_AAAA -DnsOnly -QuickTimeout -ErrorAction Stop)
-        $result.ResolvesInDns = $true
+    if (Test-CollectorCommand -Context $Context -Name 'Resolve-DnsName') {
+        try {
+            $result.DnsRecords = @(Resolve-DnsName -Name $hostName -Type A_AAAA -DnsOnly -QuickTimeout -ErrorAction Stop)
+            $result.ResolvesInDns = $true
+        }
+        catch { $result.ResolvesInDns = $false; $result.DnsError = (Get-ErrorSummary -ErrorRecord $_) }
     }
-    catch { $result.ResolvesInDns = $false; $result.DnsError = (Get-ErrorSummary -ErrorRecord $_) }
+    elseif (Test-FullLanguageMode) {
+        # Windows Server 2008 R2 host: the system resolver instead of Resolve-DnsName.
+        try {
+            $result.DnsRecords = @(Resolve-HostNameViaSystem -HostName $hostName)
+            $result.ResolvesInDns = ($result.DnsRecords.Count -gt 0)
+        }
+        catch { $result.ResolvesInDns = $false; $result.DnsError = ('System resolver: ' + (Get-ErrorSummary -ErrorRecord $_)) }
+    }
+    else { $result.DnsError = 'Resolve-DnsName is not available on this host' }
     if (Test-FullLanguageMode) { $result.LdapBind = Test-LdapBind -Server $hostName }
     else {
         try { $null = Get-ADRootDSE -Server $hostName -ErrorAction Stop; $result.LdapBind = $true } catch { $result.LdapBind = $false }

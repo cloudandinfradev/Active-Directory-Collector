@@ -166,6 +166,10 @@ function Get-ReplicationInventory {
     # AD module per DC (structured cross-check).
     $adRows = @{}
     $adStatusByDc = @{}
+    $partnerCmdletAvailable = Test-CollectorCommand -Context $Context -Name 'Get-ADReplicationPartnerMetadata'
+    if (-not $partnerCmdletAvailable) {
+        Write-CollectorLog -Context $Context -Level INFO -Module 'Replication' -Message 'Get-ADReplicationPartnerMetadata is not available on this host (Windows Server 2012 and later); reading replication neighbors over RPC instead'
+    }
     $progressItems = @($dcs)
     $progressIndex = 0
     foreach ($dc in $progressItems) {
@@ -177,7 +181,10 @@ function Get-ReplicationInventory {
         $via = ''
         $adError = $null
         $rpcError = $null
-        if ($dc.AdwsReachable -eq $false) {
+        if (-not $partnerCmdletAvailable) {
+            # The cmdlet is not on this host: the RPC read below is used.
+        }
+        elseif ($dc.AdwsReachable -eq $false) {
             Write-CollectorLog -Context $Context -Level INFO -Module 'Replication' -Target $dc.HostName -Message 'TCP 9389 (AD Web Services) was not reachable in the pre-flight check; reading replication neighbors over RPC instead of Get-ADReplicationPartnerMetadata'
         }
         else {
@@ -207,6 +214,7 @@ function Get-ReplicationInventory {
             $adStatusByDc[$short] = $status
             $parts = @()
             if ($null -ne $adError) { $parts += ('AD Web Services: ' + (Get-ErrorSummary -ErrorRecord $adError)) }
+            elseif (-not $partnerCmdletAvailable) { $parts += 'Get-ADReplicationPartnerMetadata: not available on this host' }
             elseif ($dc.AdwsReachable -eq $false) { $parts += 'AD Web Services: TCP 9389 not reachable (pre-flight)' }
             if ($null -ne $rpcError) { $parts += ('RPC: ' + (Get-ErrorSummary -ErrorRecord $rpcError)) }
             Add-CollectionIssue -Context $Context -Module 'Replication' -Target $dc.HostName -Operation 'Get-ADReplicationPartnerMetadata; GetAllReplicationNeighbors (RPC)' -Severity Warning -CollectionStatus $status -Message ('Replication partner metadata could not be read from ' + $dc.HostName + ' (' + ($parts -join '; ') + ')')
