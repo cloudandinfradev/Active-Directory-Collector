@@ -93,8 +93,14 @@ function Find-DomainControllersViaLdap {
         }
         $ipv4 = ''
         try {
-            $a = @(Resolve-DnsName -Name $hostName -Type A -DnsOnly -ErrorAction Stop | Where-Object { [string]$_.Type -eq 'A' })
-            if ($a.Count -gt 0) { $ipv4 = [string]$a[0].IPAddress }
+            if (Test-CollectorCommand -Context $Context -Name 'Resolve-DnsName') {
+                $a = @(Resolve-DnsName -Name $hostName -Type A -DnsOnly -ErrorAction Stop | Where-Object { [string]$_.Type -eq 'A' })
+                if ($a.Count -gt 0) { $ipv4 = [string]$a[0].IPAddress }
+            }
+            elseif (Test-FullLanguageMode) {
+                # Windows Server 2008 R2 host: the system resolver instead of Resolve-DnsName.
+                $ipv4 = [string](@(Resolve-HostNameViaSystem -HostName $hostName | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' }) | Select-Object -First 1)
+            }
         }
         catch { }
 
@@ -666,6 +672,14 @@ function Test-DomainControllerPorts {
         catch {
             $errorSummary = Get-ErrorSummary -ErrorRecord $_
             Add-RawJsonEvidence -Context $Context -RelativePath ('LDAPS\' + $dc.HostName + '.json') -InputObject ([ordered]@{ ComputerName = $dc.HostName; Port = 636; Error = $errorSummary }) -Source ('SslStream TLS handshake to ' + $dc.HostName + ':636') -Module 'DomainControllers'
+            if ((Test-TlsHandshakeRefused -Message $errorSummary) -and (Test-LegacyWindowsVersion -Version ([string]$dc.OperatingSystemVersion))) {
+                # Windows Server 2008 R2 offers only TLS 1.0 by default; a refused handshake
+                # is as likely a protocol mismatch with this host as a missing certificate.
+                $certData['Reachable'] = $true
+                $certData['HealthStatus'] = 'NotAssessed'
+                New-CollectorRecord -Context $Context -Source 'SslStream' -CollectionStatus 'Partial' -Domain $dc.Domain -SourceServer $dc.HostName -Data $certData -Detail ('TCP 636 is open but the TLS handshake failed. The DC runs Windows Server 2008 R2, which offers only TLS 1.0 by default, so this can be a TLS version mismatch with this host rather than a missing LDAPS certificate; the certificate was not assessed. ' + $errorSummary)
+                continue
+            }
             if (Test-TlsHandshakeRefused -Message $errorSummary) {
                 # Port 636 accepts TCP but the DC drops the TLS handshake: the usual cause is
                 # no Server Authentication certificate in the DC's store, so LDAPS is not usable.

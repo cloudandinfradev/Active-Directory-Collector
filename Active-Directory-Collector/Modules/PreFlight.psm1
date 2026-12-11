@@ -99,6 +99,7 @@ function Test-ExecutionEnvironment {
         $Context.Metadata.OSCaption = [string]$os.Caption
         $Context.Metadata.OSVersion = [string]$os.Version
         $Context.Metadata.OSBuild = [string]$os.BuildNumber
+        $Context.Capabilities.LegacyHost = (Test-LegacyWindowsVersion -Version ([string]$os.Version))
         if ([int]$os.ProductType -eq 1) {
             Add-PreFlightResult -Context $Context -Check 'Supported Windows version' -Result 'WARN' -Detail ([string]$os.Caption + ' is a client OS; supported hosts are a Domain Controller or a member server running Windows Server 2016 or later') -Source 'CIM Win32_OperatingSystem'
         }
@@ -481,6 +482,47 @@ function Test-OutputLocation {
     $true
 }
 
+# Cmdlets that ship only with Windows Server 2012 or later (and so are missing on a 2008 R2
+# host), with what the collector does without them.
+$script:Post2012Commands = @(
+    @{ Name = 'Get-ADReplicationSite'; Impact = '08-Sites, 09-Subnets and 10-Site-Links are recorded as NotTested (no Get-ADReplicationSite / Subnet / SiteLink cmdlets); repadmin /istg and /bridgeheads raw output is still kept' }
+    @{ Name = 'Get-ADReplicationPartnerMetadata'; Impact = '11-Replication uses repadmin, with replication neighbors read over RPC for the cross-check' }
+    @{ Name = 'Get-ADReplicationAttributeMetadata'; Impact = '13-AD-Backup-Metadata uses repadmin /showbackup only' }
+    @{ Name = 'Resolve-DnsName'; Impact = '23-DC-Locator-SRV-Checks is recorded as NotTested; host name lookups (DC addresses, FSMO holders, stale DC reachability) use the system resolver instead' }
+)
+
+function Test-LegacyCompatibility {
+    <#
+    .SYNOPSIS
+        Windows Server 2008 R2 compatibility: reports a 2008 R2 (or earlier) collector host
+        and the cmdlets it lacks, and each in-scope 2008 R2 (or earlier) Domain Controller
+        with the checks that change for it. Never fails pre-flight.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)] [hashtable]$Context)
+
+    $missing = @()
+    foreach ($command in $script:Post2012Commands) {
+        if (-not (Test-CollectorCommand -Context $Context -Name $command.Name)) {
+            $missing += $command.Name
+            Add-PreFlightResult -Context $Context -Check 'Windows Server 2012 cmdlets available' -Result 'WARN' -Detail ($command.Name + ' is not available on this host') -Impact $command.Impact -Source 'Get-Command'
+        }
+    }
+    if ($Context.Capabilities.LegacyHost) {
+        $detail = [string]$Context.Metadata.OSCaption + ' (' + [string]$Context.Metadata.OSVersion + '): checks that need Windows Server 2012 cmdlets are skipped and recorded as NotTested; native tool output (repadmin, dcdiag, nltest, w32tm, dnscmd) is collected as usual'
+        if ($missing.Count -gt 0) { $detail = $detail + '. Missing: ' + ($missing -join ', ') }
+        Add-PreFlightResult -Context $Context -Check 'Windows Server 2008 R2 collector host' -Result 'WARN' -Detail $detail -Impact 'Run from a Windows Server 2012 R2 or later member server for full coverage' -Source 'CIM Win32_OperatingSystem; Get-Command'
+    }
+
+    $legacyDcs = @(Get-InScopeDomainControllers -Context $Context | Where-Object { Test-LegacyWindowsVersion -Version ([string]$_.OperatingSystemVersion) })
+    foreach ($dc in $legacyDcs) {
+        Add-PreFlightResult -Context $Context -Check 'Windows Server 2008 R2 Domain Controller' -Result 'WARN' -Target $dc.HostName -Detail ([string]$dc.OperatingSystem + ' (' + [string]$dc.OperatingSystemVersion + ')') -Impact 'DNS is read through root\MicrosoftDNS and dnscmd (the DnsServer module does not support 2008 R2), so root hints, DNSSEC and zone replication scope are NotAvailable; stale DNS records are read from a newer DNS server, or NotTested; an LDAPS handshake failure is NotAssessed (2008 R2 offers only TLS 1.0 by default) instead of a missing-certificate warning' -Source 'Get-ADDomainController (operatingSystemVersion)'
+    }
+    if ($legacyDcs.Count -eq 0 -and -not $Context.Capabilities.LegacyHost -and $missing.Count -eq 0) {
+        Add-PreFlightResult -Context $Context -Check 'Windows Server 2008 R2 compatibility' -Result 'PASS' -Detail 'No Windows Server 2008 R2 host or Domain Controller in scope' -Source 'CIM Win32_OperatingSystem; Get-ADDomainController; Get-Command'
+    }
+}
+
 function Invoke-PreFlight {
     <#
     .SYNOPSIS
@@ -502,6 +544,10 @@ function Invoke-PreFlight {
         $ok = (Test-AdConnectivity -Context $Context) -and $ok
     }
     if ($ok) {
+        Write-CollectorStatus -Context $Context -Kind Detail -Message 'Checking for Windows Server 2008 R2 hosts and Domain Controllers...'
+        Test-LegacyCompatibility -Context $Context
+    }
+    if ($ok) {
         Write-CollectorStatus -Context $Context -Kind Detail -Message 'Checking that each DC can be reached...'
         Test-DcReachability -Context $Context
     }
@@ -519,4 +565,4 @@ function Invoke-PreFlight {
 }
 
 Export-ModuleMember -Function Add-PreFlightResult, Get-HostTypeName, Test-ElevatedFromWhoami, Test-ExecutionEnvironment,
-Test-RequiredComponents, Test-AdConnectivity, Test-DcReachability, Test-OutputLocation, Invoke-PreFlight
+Test-RequiredComponents, Test-AdConnectivity, Test-LegacyCompatibility, Test-DcReachability, Test-OutputLocation, Invoke-PreFlight

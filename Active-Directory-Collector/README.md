@@ -61,6 +61,24 @@ Client operating systems are not a supported execution host, but they work with 
 | Writable Domain Controller (recommended) | Full coverage, including `dfsrmig`. |
 | Member server with RSAT | Full AD and DNS coverage. `dfsrmig` is not available, so SYSVOL state comes from `msDFSR-Flags` in AD. |
 | Read-only Domain Controller | Works, but a writable DC is preferred. |
+| Windows Server 2008 R2 host (WMF 5.1, .NET 4.5.2 or later) | Reduced. The Windows Server 2012 cmdlets are missing, so sites, subnets, site links and the DC locator checks are recorded as NotTested; replication and backup use repadmin; host name lookups use the system resolver. Pre-flight lists what is skipped. |
+
+### Windows Server 2008 R2
+
+Domain Controllers that run Windows Server 2008 R2 are collected from a newer host with
+almost full coverage. Pre-flight lists each one (`Windows Server 2008 R2 Domain Controller`,
+WARN) with what changes for it:
+
+- DNS is read through the `root\MicrosoftDNS` provider and `dnscmd`, because the DnsServer
+  module does not support 2008 R2. Root hints, DNSSEC and zone replication scope are
+  NotAvailable for that server.
+- The stale DNS record check uses a newer DNS server of the domain. When the only DNS server
+  is 2008 R2 it is recorded as NotTested.
+- A failed LDAPS handshake is NotAssessed with a TLS note, not a missing certificate
+  warning: 2008 R2 offers only TLS 1.0 by default, which a hardened host may refuse.
+
+Running the collector on a 2008 R2 host works, but with less coverage (see the table above).
+Run it from Windows Server 2012 R2 or later where possible.
 
 ## Running it
 

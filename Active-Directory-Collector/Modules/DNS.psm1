@@ -329,7 +329,13 @@ function Get-DnsServerSnapshot {
     $errors = @()
     $status = 'Failed'
 
-    if ($Context.Capabilities.DnsServerModule) {
+    $legacyServer = [bool]$Target.IsDomainController -and (Test-LegacyDomainController -Context $Context -HostName $server)
+    if ($legacyServer) {
+        # The DnsServer module only manages Windows Server 2012 and later DNS servers: go
+        # straight to the root\MicrosoftDNS provider that 2008 R2 has natively.
+        $errors += 'DnsServer module not used: the DNS server runs Windows Server 2008 R2, which the module does not support'
+    }
+    elseif ($Context.Capabilities.DnsServerModule) {
         try {
             $snapshot = Get-DnsServerSnapshotViaModule -Server $server
             $snapshot | Add-Member -NotePropertyName Status -NotePropertyValue $(if ($snapshot.Partial) { 'Partial' } else { 'Success' }) -Force
@@ -741,6 +747,13 @@ function Get-DcLocatorChecks {
         }
     }
     $queries = @(Get-DcLocatorQueries -Context $Context)
+
+    if (-not (Test-CollectorCommand -Context $Context -Name 'Resolve-DnsName')) {
+        # Windows Server 2008 R2 host: no Resolve-DnsName to query a named DNS server. The
+        # nltest raw output above is kept.
+        New-CollectorRecord -Context $Context -Source 'Resolve-DnsName' -CollectionStatus 'NotTested' -Domain $environment.ForestRootDomain -Data ([ordered]@{ Result = 'NotTested'; HealthStatus = 'NotAssessed' }) -Detail 'Resolve-DnsName is not available on this host (it ships with Windows Server 2012 and later); DC locator records were not queried. nltest /dsgetdc and /dsgetsite output is kept as raw evidence'
+        return
+    }
 
     foreach ($server in $servers) {
         $consecutiveFailures = 0

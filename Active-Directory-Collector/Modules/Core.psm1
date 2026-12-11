@@ -111,6 +111,8 @@ function New-CollectorContext {
             EnglishUI             = (Test-EnglishCulture)
             Elevated              = $false
             Tools                 = @{}
+            LegacyHost            = $false
+            Commands              = @{}
         }
         CimSessions      = @{}
         DcHostData       = @{}
@@ -1189,6 +1191,76 @@ function Get-ReplicationNeighborsViaRpc {
     finally { $dc.Dispose() }
 }
 
+function Test-LegacyWindowsVersion {
+    <#
+    .SYNOPSIS
+        True for Windows Server 2008 R2 or earlier (NT 6.1 or below). Accepts an AD
+        operatingSystemVersion such as "6.1 (7601)" or a CIM Version such as "6.1.7601".
+        An empty or unrecognised value is not legacy.
+    #>
+    [CmdletBinding()]
+    param([AllowNull()] [AllowEmptyString()] [string]$Version)
+    if (-not $Version) { return $false }
+    if ($Version -match '^\s*(\d+)\.(\d+)') {
+        $major = [int]$Matches[1]
+        $minor = [int]$Matches[2]
+        return ($major -lt 6 -or ($major -eq 6 -and $minor -le 1))
+    }
+    $false
+}
+
+function Test-LegacyDomainController {
+    <#
+    .SYNOPSIS
+        True when the named host is a discovered DC running Windows Server 2008 R2 or
+        earlier (from the operatingSystemVersion in the DC inventory).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [hashtable]$Context,
+        [AllowNull()] [AllowEmptyString()] [string]$HostName
+    )
+    if (-not $HostName) { return $false }
+    $key = $HostName.ToLowerInvariant()
+    foreach ($dc in @($Context.Environment.DomainControllers | Where-Object { $null -ne $_ })) {
+        $names = @([string]$dc.HostName, [string]$dc.Name) | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant() }
+        if ($names -contains $key) { return (Test-LegacyWindowsVersion -Version ([string]$dc.OperatingSystemVersion)) }
+    }
+    $false
+}
+
+function Test-CollectorCommand {
+    <#
+    .SYNOPSIS
+        True when a command (for example a cmdlet that only ships with Windows Server 2012
+        or later) exists on this host. The answer is cached in the context.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [hashtable]$Context,
+        [Parameter(Mandatory = $true)] [string]$Name
+    )
+    $cache = $null
+    if ($Context.ContainsKey('Capabilities') -and $null -ne $Context.Capabilities -and $Context.Capabilities.ContainsKey('Commands')) { $cache = $Context.Capabilities.Commands }
+    if ($null -ne $cache -and $cache.ContainsKey($Name)) { return [bool]$cache[$Name] }
+    $found = ($null -ne (Get-Command -Name $Name -ErrorAction SilentlyContinue | Select-Object -First 1))
+    if ($null -ne $cache) { $cache[$Name] = $found }
+    $found
+}
+
+function Resolve-HostNameViaSystem {
+    <#
+    .SYNOPSIS
+        Resolves a host name with the system resolver (System.Net.Dns), for hosts without
+        Resolve-DnsName (Windows Server 2008 R2). Unlike Resolve-DnsName -DnsOnly this also
+        reads the hosts file and NetBIOS. Returns the address strings; throws on failure.
+        FullLanguage only.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)] [string]$HostName)
+    @([System.Net.Dns]::GetHostAddresses($HostName) | ForEach-Object { $_.IPAddressToString })
+}
+
 function Get-OptionValue {
     <# .SYNOPSIS Returns a run option with a default. #>
     [CmdletBinding()]
@@ -1208,4 +1280,5 @@ Test-NotFoundError, Get-PropertyValue, ConvertTo-IsoUtcString, ConvertFrom-FileT
 ConvertTo-DomainDN, Get-RdnValue, Get-ShortHostName, Test-FsmoOwnerOrphaned, ConvertTo-SidString, ConvertTo-IPAddressBytes,
 Test-IPAddressInSubnet, Test-LoopbackAddress, Test-PrivateIPAddress, Test-IPAddressString, Test-TcpPortBatch, Test-TcpPort,
 Invoke-LdapSearch, Test-LdapBind, Get-SectionStatusFromRecords, Invoke-CollectorSection, Get-InScopeDomainControllers,
-Get-OptionValue, Write-CollectorLog
+Get-OptionValue, Write-CollectorLog, Test-LegacyWindowsVersion, Test-LegacyDomainController, Test-CollectorCommand,
+Resolve-HostNameViaSystem
