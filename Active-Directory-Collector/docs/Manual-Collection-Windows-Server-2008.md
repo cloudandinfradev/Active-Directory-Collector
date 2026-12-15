@@ -3,9 +3,7 @@
 All commands are read-only. Run them in **Command Prompt, opened with "Run as administrator"**,
 as a Domain Admin. If a command shows an error, that's fine: move on to the next one.
 
-> **Use Command Prompt (cmd), not PowerShell.** In PowerShell `%COMPUTERNAME%` is not
-> expanded and `sc` means something else. If the window says `PS C:\>`, type `cmd` and press
-> Enter first; the prompt changes to `C:\>`.
+> **Use Command Prompt (cmd), not PowerShell.** 
 
 ## Part 1: Run on EVERY Domain Controller
 
@@ -38,8 +36,7 @@ wevtutil qe "File Replication Service" /c:100 /rd:true /f:text > %COMPUTERNAME%-
 
 ## Part 2: Run ONCE, on one Domain Controller
 
-First set the forest name, changing `contoso.local` / `DC=contoso,DC=local` to the customer's
-forest root domain:
+First set the forest name, changing `contoso.local` / `DC=contoso,DC=local` to the forest root domain:
 
 ```bat
 cd /d C:\ADC
