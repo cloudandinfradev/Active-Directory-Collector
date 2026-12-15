@@ -3,6 +3,10 @@
 All commands are read-only. Run them in **Command Prompt, opened with "Run as administrator"**,
 as a Domain Admin. If a command shows an error, that's fine: move on to the next one.
 
+> **Use Command Prompt (cmd), not PowerShell.** In PowerShell `%COMPUTERNAME%` is not
+> expanded and `sc` means something else. If the window says `PS C:\>`, type `cmd` and press
+> Enter first; the prompt changes to `C:\>`.
+
 ## Part 1: Run on EVERY Domain Controller
 
 ```bat
