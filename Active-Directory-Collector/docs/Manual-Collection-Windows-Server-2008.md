@@ -87,5 +87,6 @@ If the forest has more than one domain, run Part 2 once in each domain too (on a
 
 ## Part 3: Send it back
 
-Copy the `C:\ADC` folder from every DC into one folder, zip it, and send it back.
+Copy the `C:\ADC` folder from every DC into one folder.
+
 Treat it as **confidential** (it lists DC names, IP addresses, trusts and DNS).
